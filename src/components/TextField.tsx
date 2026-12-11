@@ -34,7 +34,7 @@ const TextField: React.FC<TextFieldProps> = ({
             maxLength={maxLength}
             placeholderTextColor={colors.muted}
             selectionColor={colors.accent}
-            returnKeyType={rest.returnKeyType ?? 'done'}
+            returnKeyType={rest.returnKeyType ?? (rest.multiline ? 'default' : 'done')}
             style={[
                 styles.input,
                 inset && styles.inset,

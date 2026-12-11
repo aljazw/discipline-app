@@ -23,6 +23,7 @@ export const KEYS = {
     workoutRecords: '@workout_records',
     workoutSession: '@workout_session',
     workoutCues: '@workout_cues',
+    habitTimer: '@habit_timer',
     sleepSchedule: '@sleep_schedule',
     sleepDismissedUntil: '@sleep_dismissed_until',
     vacation: '@vacation',

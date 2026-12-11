@@ -81,3 +81,10 @@ export const ACCESSIBILITY_SETUP_STEPS = [
     'Toggle it ON.',
     'Confirm any prompts.',
 ];
+
+/** Short phrases typed to finish a habit timer early; quick, but not a single tap. */
+export const FINISH_EARLY_MESSAGES = [
+    'I am finishing early and I know I could have gone on',
+    'I did the work that mattered and I am stopping on purpose',
+    'I choose to stop now and I will not let this become a habit',
+];

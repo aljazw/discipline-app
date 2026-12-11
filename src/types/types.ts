@@ -23,6 +23,8 @@ export type RootStackParamList = {
     TodoEditor: { todoId: string };
     /** A habit that's due or tasks out of time, opened by a plan call. */
     PlanCall: { callId: string };
+    /** The running timer of a habit that is checked off by a timer. */
+    HabitTimer: { habitId: string; date: string };
     /** A generated CO2/O2 table, or a custom one (no tableId = create, optionally prefilled). */
     ApneaTable: { kind: 'co2' | 'o2' } | { kind: 'custom'; tableId?: string; name?: string; rounds?: TableRound[] };
     /** The live (or just finished) training session. */
@@ -229,7 +231,15 @@ export interface Habit {
     link?: HabitLink;
 }
 
-export type HabitLink = 'apnea' | 'workout';
+export type HabitLink = 'apnea' | 'workout' | 'timer';
+
+/** A habit's running timer: it ends at `endsAt` (epoch ms) and counts for `date`. */
+export interface HabitTimer {
+    habitId: string;
+    date: string;
+    startedAt: number;
+    endsAt: number;
+}
 
 // ---- Notes -----------------------------------------------------------------
 

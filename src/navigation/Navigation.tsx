@@ -9,6 +9,7 @@ import ScheduleScreen from '../screens/ScheduleScreen';
 import TaskEditorScreen from '../screens/TaskEditorScreen';
 import TodoEditorScreen from '../screens/TodoEditorScreen';
 import PlanCallScreen from '../screens/PlanCallScreen';
+import HabitTimerScreen from '../screens/HabitTimerScreen';
 import ApneaTableScreen from '../screens/ApneaTableScreen';
 import ApneaSessionScreen from '../screens/ApneaSessionScreen';
 import ApneaHistoryScreen from '../screens/ApneaHistoryScreen';
@@ -29,7 +30,7 @@ import { RootStackParamList } from '../types/types';
 import { useAppForeground } from '../hooks/useAppForeground';
 import { useTheme } from '../context/ThemeContext';
 import { apneaSession } from '../utils/apneaSession';
-import { getWorkoutSession } from '../storage';
+import { getHabitTimer, getWorkoutSession } from '../storage';
 import { watchNotesLock } from '../utils/notes';
 import {
     handlePlanNotificationEvent,
@@ -91,6 +92,11 @@ const Navigation: React.FC = () => {
                 }
             } else if ((await getWorkoutSession()) && route !== 'WorkoutSession') {
                 navigationRef.navigate('WorkoutSession');
+            } else {
+                const timer = await getHabitTimer();
+                if (timer && route !== 'HabitTimer' && route !== 'PlanCall') {
+                    navigationRef.navigate('HabitTimer', { habitId: timer.habitId, date: timer.date });
+                }
             }
         } finally {
             checking.current = false;
@@ -138,6 +144,7 @@ const Navigation: React.FC = () => {
                     component={PlanCallScreen}
                     options={{ gestureEnabled: false, animation: 'fade' }}
                 />
+                <Stack.Screen name="HabitTimer" component={HabitTimerScreen} options={{ gestureEnabled: false }} />
                 <Stack.Screen name="ApneaTable" component={ApneaTableScreen} />
                 <Stack.Screen name="ApneaSession" component={ApneaSessionScreen} options={{ gestureEnabled: false }} />
                 <Stack.Screen name="Apnea" component={BreatheScreen} />

@@ -1,4 +1,4 @@
-import { Habit } from '../types/types';
+import { Habit, HabitTimer } from '../types/types';
 import { habitIconFrom } from '../constants/habitIcons';
 import { guessKind } from '../utils/habits';
 import {
@@ -6,13 +6,16 @@ import {
     KEYS,
     clampInt,
     dayRecord,
+    isNumber,
     isString,
+    readParsed,
     readList,
     serialized,
     updateList,
     upsertById,
     withoutId,
     writeJson,
+    writeRaw,
 } from './core';
 
 export const DEFAULT_TASK_MINUTES = 15;
@@ -28,7 +31,7 @@ const toHabit = (v: any): Habit | null => {
     if (!v || !isString(v.id) || !isString(v.title) || !Array.isArray(v.days) || v.days.length !== 7) {
         return null;
     }
-    const link = v.link === 'apnea' || v.link === 'workout' ? v.link : undefined;
+    const link = v.link === 'apnea' || v.link === 'workout' || v.link === 'timer' ? v.link : undefined;
     return {
         id: v.id,
         kind: v.kind === 'habit' || v.kind === 'routine' ? v.kind : guessKind(v.title, link),
@@ -79,3 +82,15 @@ export const saveHabits = (habits: Habit[]): Promise<boolean> =>
             return false;
         }
     });
+
+const toHabitTimer = (v: any): HabitTimer | null =>
+    v && isString(v.habitId) && isString(v.date) && isNumber(v.startedAt) && isNumber(v.endsAt)
+        ? { habitId: v.habitId, date: v.date, startedAt: v.startedAt, endsAt: v.endsAt }
+        : null;
+
+/** The habit timer in progress, or null. */
+export const getHabitTimer = (): Promise<HabitTimer | null> => readParsed(KEYS.habitTimer, toHabitTimer);
+
+/** Saves the habit timer in progress; null clears it. */
+export const setHabitTimer = (timer: HabitTimer | null): Promise<boolean> =>
+    timer ? writeJson(KEYS.habitTimer, timer) : writeRaw(KEYS.habitTimer, '');

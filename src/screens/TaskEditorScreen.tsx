@@ -76,12 +76,14 @@ const LINKS: { value: HabitLink | 'none'; label: string }[] = [
     { value: 'none', label: 'Myself' },
     { value: 'workout', label: 'Workout' },
     { value: 'apnea', label: 'Apnea' },
+    { value: 'timer', label: 'Timer' },
 ];
 
 const LINK_DESCRIPTION: Record<HabitLink | 'none', string> = {
     none: 'You check it off yourself.',
     workout: 'Checked off when you finish any workout that day.',
     apnea: 'Checked off when you finish any apnea session that day.',
+    timer: 'Starts a simple timer for its length. Checked off when it runs out, or when you finish early with a typed phrase.',
 };
 
 const MAX_TITLE = 60;
@@ -280,6 +282,7 @@ const TaskEditorScreen: React.FC = () => {
                             placeholder="Why do you do this? In your own words. You’ll see it when it calls."
                             maxLength={MAX_WHY}
                             multiline
+                            style={styles.why}
                         />
                     </>
                 )}
@@ -405,6 +408,13 @@ const styles = StyleSheet.create({
     note: {
         marginHorizontal: gutter + 2,
         marginTop: spacing.xs,
+    },
+    why: {
+        height: undefined,
+        minHeight: 104,
+        maxHeight: 200,
+        paddingTop: spacing.sm + 2,
+        textAlignVertical: 'top',
     },
     linkPicker: {
         marginHorizontal: gutter,

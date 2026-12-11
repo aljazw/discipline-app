@@ -108,6 +108,8 @@ const PlanCallScreen: React.FC = () => {
         dismissCall();
         if (habit.link === 'workout') {
             navigation.navigate('BottomTabs', { screen: 'Workout' });
+        } else if (habit.link === 'timer') {
+            navigation.navigate('HabitTimer', { habitId: habit.id, date: target.date });
         } else if (habit.link === 'apnea') {
             navigation.navigate('Apnea');
         } else {
