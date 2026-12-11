@@ -27,6 +27,7 @@ const TextField: React.FC<TextFieldProps> = ({
         <TextInput
             // No password-manager suggestions unless a field asks for them.
             autoComplete="off"
+            textContentType="none"
             importantForAutofill="no"
             {...rest}
             value={value}

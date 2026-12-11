@@ -96,6 +96,7 @@ const PassphrasePopup: React.FC<PassphrasePopupProps> = ({
                 autoCapitalize="none"
                 autoCorrect={false}
                 autoComplete="off"
+                textContentType="none"
                 importantForAutofill="no"
                 spellCheck={false}
                 multiline

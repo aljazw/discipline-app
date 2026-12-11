@@ -92,7 +92,7 @@ const TRACK_COLOR = '#8A6FD1';
 const SURVEY_COLOR = '#119DA4';
 
 type Follow = 'off' | 'north' | 'heading';
-type Mode = 'browse' | 'route' | 'measure';
+type Mode = 'browse' | 'route' | 'measure' | 'mark';
 type Selection =
     | { kind: 'point'; pos: LngLat }
     | { kind: 'mark'; mark: MapMark }
@@ -520,6 +520,14 @@ const MapScreen: React.FC = () => {
 
     const onMapPress = (feature: GeoJSON.Feature) => {
         const coords = (feature.geometry as GeoJSON.Point | undefined)?.coordinates as LngLat | undefined;
+        if (mode === 'mark') {
+            if (coords) {
+                haptics.tap();
+                setMode('browse');
+                setMarkEditor({ pos: coords });
+            }
+            return;
+        }
         if (mode !== 'browse') {
             if (coords) {
                 haptics.tap();
@@ -910,7 +918,7 @@ const MapScreen: React.FC = () => {
     })();
 
     const drawPanel =
-        mode === 'browse' ? null : (
+        mode === 'browse' || mode === 'mark' ? null : (
             <DrawPanel
                 title={mode === 'route' ? 'Plan a route' : 'Measure'}
                 detail={
@@ -1095,7 +1103,14 @@ const MapScreen: React.FC = () => {
             {/* Bottom: locate button over the panel. */}
             <View style={[styles.bottom, { paddingBottom: insets.bottom + spacing.sm }]} pointerEvents="box-none">
                 <View style={styles.locateRow} pointerEvents="box-none">
-                    <MapButton icon="PinAdd" label="Save my location" onPress={saveHere} style={styles.stackedBottom} />
+                    <MapButton
+                        icon="Pin"
+                        label={mode === 'mark' ? 'Cancel adding a mark' : 'Add a mark on the map'}
+                        active={mode === 'mark'}
+                        onPress={() => (mode === 'mark' ? setMode('browse') : startDrawing('mark'))}
+                        style={styles.stackedBottom}
+                    />
+                    <MapButton icon="PinAdd" label="Mark my location" onPress={saveHere} style={styles.stackedBottom} />
                     <MapButton
                         icon={follow === 'off' ? 'LocateOff' : 'Locate'}
                         label={follow === 'off' ? 'Show my location' : follow === 'north' ? 'Turn map with heading' : 'North up'}
@@ -1236,7 +1251,7 @@ const MapScreen: React.FC = () => {
             {mode !== 'browse' && (
                 <View style={[styles.hint, { top: insets.top + 64 }]} pointerEvents="none">
                     <ThemedText size="small" weight="medium" style={styles.hintText}>
-                        {mode === 'route' ? 'Tap to add route points' : 'Tap to measure'}
+                        {mode === 'route' ? 'Tap to add route points' : mode === 'mark' ? 'Tap where the mark goes' : 'Tap to measure'}
                     </ThemedText>
                 </View>
             )}
