@@ -8,6 +8,7 @@ import {
     dayRecord,
     isNumber,
     isString,
+    parseJson,
     readParsed,
     readList,
     serialized,
@@ -83,10 +84,12 @@ export const saveHabits = (habits: Habit[]): Promise<boolean> =>
         }
     });
 
-const toHabitTimer = (v: any): HabitTimer | null =>
-    v && isString(v.habitId) && isString(v.date) && isNumber(v.startedAt) && isNumber(v.endsAt)
+const toHabitTimer = (raw: string | null): HabitTimer | null => {
+    const v: any = parseJson(raw);
+    return v && isString(v.habitId) && isString(v.date) && isNumber(v.startedAt) && isNumber(v.endsAt)
         ? { habitId: v.habitId, date: v.date, startedAt: v.startedAt, endsAt: v.endsAt }
         : null;
+};
 
 /** The habit timer in progress, or null. */
 export const getHabitTimer = (): Promise<HabitTimer | null> => readParsed(KEYS.habitTimer, toHabitTimer);

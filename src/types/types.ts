@@ -231,6 +231,9 @@ export interface Habit {
     link?: HabitLink;
 }
 
+/** Where the map is guiding you; kept so a restart doesn't drop the trip. */
+export type MapNav = { kind: 'mark'; mark: MapMark } | { kind: 'route'; route: MapRoute; leg: number };
+
 export type HabitLink = 'apnea' | 'workout' | 'timer';
 
 /** A habit's running timer: it ends at `endsAt` (epoch ms) and counts for `date`. */

@@ -21,7 +21,7 @@ import { ThemedText } from '../components/ThemedText';
 import Icon from '../components/Icon';
 import LayersDialog, { ImportProgress } from '../components/map/LayersDialog';
 import MarkEditor, { MarkDraft } from '../components/map/MarkEditor';
-import { DrawPanel, Fix, InfoPanel, NavInfo, SelectionPanel, SheetAction } from '../components/map/MapPanels';
+import { DrawPanel, Fix, InfoPanel, NavBanner, NavInfo, SelectionPanel, SheetAction } from '../components/map/MapPanels';
 import { MapButton, MarkPin, NumberPin } from '../components/map/mapUi';
 import { SurveyPanel, surveySummary } from '../components/map/SurveyPanel';
 import { useSurvey } from '../hooks/useSurvey';
@@ -31,6 +31,7 @@ import { gutter, spacing } from '../theme';
 import {
     LngLat,
     MapMark,
+    MapNav,
     MapPrefs,
     MapRoute,
     OnlineMap,
@@ -43,9 +44,11 @@ import {
     DEFAULT_MAP_PREFS,
     deleteMark,
     getMapPrefs,
+    getMapNav,
     getMarks,
     getRoutes,
     saveMark,
+    setMapNav,
     saveRoute,
     setMapPrefs,
 } from '../storage';
@@ -54,6 +57,7 @@ import {
     bearing,
     boundsOf,
     distance,
+    nearestPlace,
     formatBearing,
     formatCoords,
     formatDistance,
@@ -91,6 +95,9 @@ const TRACK_COLOR = '#8A6FD1';
 /** The Water Wolf survey line and markers: teal, apart from everything else. */
 const SURVEY_COLOR = '#119DA4';
 
+/** A position older than this counts as lost while navigating. */
+const GPS_STALE_MS = 15_000;
+
 type Follow = 'off' | 'north' | 'heading';
 type Mode = 'browse' | 'route' | 'measure' | 'mark';
 type Selection =
@@ -98,7 +105,7 @@ type Selection =
     | { kind: 'mark'; mark: MapMark }
     | { kind: 'route'; route: MapRoute }
     | { kind: 'track'; track: TrackSummary };
-type Nav = { kind: 'mark'; mark: MapMark } | { kind: 'route'; route: MapRoute; leg: number };
+type Nav = MapNav;
 
 const line = (coords: LngLat[], props: Record<string, unknown> = {}): GeoJSON.Feature => ({
     type: 'Feature',
@@ -288,12 +295,19 @@ const MapScreen: React.FC = () => {
         }
     }, [panelHeight]);
 
+    const handledTarget = useRef<object | null>(null);
+
     /** Opened from the saved list: show or navigate to a place, route or track. */
     useEffect(() => {
         const target = route.params?.navigate ?? route.params?.show;
         if (!target || !prefs || !mapReady) {
             return;
         }
+        // Each target is shown once; a later re-run (the panel changing size) must not zoom in again.
+        if (handledTarget.current === target) {
+            return;
+        }
+        handledTarget.current = target;
         const go = !!route.params?.navigate;
         navigation.setParams({ show: undefined, navigate: undefined });
         (async () => {
@@ -370,6 +384,7 @@ const MapScreen: React.FC = () => {
             speed,
             course: speed > MOVING && typeof c.course === 'number' ? c.course : null,
             accuracy: typeof c.accuracy === 'number' ? c.accuracy : null,
+            at: Date.now(),
         });
     }, []);
 
@@ -402,6 +417,38 @@ const MapScreen: React.FC = () => {
         haptics.success();
     }, []);
 
+    // A trip survives leaving the map and the app being closed: restore it once, then keep it saved.
+    const navRestored = useRef(false);
+    useEffect(() => {
+        getMapNav()
+            .then(saved => {
+                if (saved) {
+                    setNav(n => n ?? saved);
+                    setLocated(true);
+                    setFollow(f => (f === 'off' ? 'north' : f));
+                }
+            })
+            .catch(e => logger.warn('Could not restore navigation', e))
+            .finally(() => {
+                navRestored.current = true;
+            });
+    }, []);
+    useEffect(() => {
+        if (navRestored.current) {
+            setMapNav(nav).catch(e => logger.warn('Could not save navigation', e));
+        }
+    }, [nav]);
+
+    // While navigating, check every few seconds that positions are still coming in.
+    const [clock, setClock] = useState(Date.now());
+    useEffect(() => {
+        if (!nav) {
+            return;
+        }
+        const id = setInterval(() => setClock(Date.now()), 4000);
+        return () => clearInterval(id);
+    }, [nav]);
+
     const navInfo: NavInfo | null = useMemo(() => {
         if (!nav || !fix) {
             return nav
@@ -412,9 +459,12 @@ const MapScreen: React.FC = () => {
                       remaining: 0,
                       eta: null,
                       arrived: false,
+                      gps: 'waiting' as const,
                   }
                 : null;
         }
+        const age = fix.at ? Math.max(0, clock - fix.at) : 0;
+        const stale = age > GPS_STALE_MS ? { gps: 'lost' as const, gpsAge: age } : {};
         if (nav.kind === 'mark') {
             const target: LngLat = [nav.mark.lon, nav.mark.lat];
             const d = distance(fix.pos, target);
@@ -425,6 +475,7 @@ const MapScreen: React.FC = () => {
                 remaining: d,
                 eta: formatEta(d, fix.speed),
                 arrived: d <= ARRIVE_METERS,
+                ...stale,
             };
         }
         const p = routeProgress(nav.route.points, fix.pos, nav.leg);
@@ -437,8 +488,9 @@ const MapScreen: React.FC = () => {
             turn: `${turnText(p.turn)} in ${formatDistance(p.toNext, prefs?.units ?? 'metric')}`,
             offCourse: p.offCourse,
             arrived: p.finished,
+            ...stale,
         };
-    }, [nav, fix, prefs?.units]);
+    }, [nav, fix, prefs?.units, clock]);
 
     // Move to the next leg as points are reached, and buzz on approach and arrival.
     useEffect(() => {
@@ -537,6 +589,16 @@ const MapScreen: React.FC = () => {
         }
         if (Date.now() - featurePressAt.current < 400) {
             return;
+        }
+        // A tap on a pin's icon: the pin may not catch the touch itself, so find it from the position.
+        if (coords) {
+            const zoom = cameraRef.current?.zoom ?? prefsRef.current?.camera?.zoom ?? START.zoom;
+            const best = nearestPlace(shownMarks, coords, zoom);
+            if (best) {
+                haptics.tap();
+                setSelection({ kind: 'mark', mark: best });
+                return;
+            }
         }
         setSelection(null);
     };
@@ -1081,7 +1143,9 @@ const MapScreen: React.FC = () => {
             {/* Top: back; right: layers and compass. */}
             <View style={[styles.top, { top: insets.top + spacing.sm }]} pointerEvents="box-none">
                 <MapButton icon="Back" label="Back" onPress={() => navigation.goBack()} />
-                <View style={styles.flex} pointerEvents="none" />
+                <View style={styles.topMiddle} pointerEvents="box-none">
+                    {navInfo && <NavBanner nav={navInfo} units={units} onStop={() => setNav(null)} />}
+                </View>
                 <View>
                     <MapButton icon="Layers" label="Map layers" onPress={() => setLayersOpen(true)} />
                     <MapButton
@@ -1198,6 +1262,8 @@ const MapScreen: React.FC = () => {
                         if (mark) {
                             await deleteMark(mark.id);
                             setSelection(null);
+                            // Never keep guiding to a place that no longer exists.
+                            setNav(n => (n?.kind === 'mark' && n.mark.id === mark.id ? null : n));
                             loadPlaces();
                         }
                     },
@@ -1269,6 +1335,10 @@ const styles = StyleSheet.create({
         right: gutter,
         flexDirection: 'row',
         alignItems: 'flex-start',
+    },
+    topMiddle: {
+        flex: 1,
+        marginHorizontal: spacing.sm,
     },
     stackedBottom: {
         marginBottom: spacing.sm,

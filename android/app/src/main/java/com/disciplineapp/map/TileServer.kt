@@ -39,7 +39,9 @@ object TileServer {
     private val synthesized = object : LruCache<String, ByteArray>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ByteArray) = value.size
     }
-    private val pool = Executors.newFixedThreadPool(6)
+    // One thread per open connection: the map keeps several idle connections open, and a small
+    // fixed pool let those starve new ones, so tiles stalled until the idle ones timed out.
+    private val pool = Executors.newCachedThreadPool()
     private val databases = ConcurrentHashMap<String, SQLiteDatabase>()
     private lateinit var appContext: Context
 
@@ -65,7 +67,11 @@ object TileServer {
                 val client = server.accept()
                 pool.execute { serve(client) }
             } catch (e: Exception) {
-                if (!server.isClosed) Log.w(TAG, "accept failed", e)
+                if (!server.isClosed) {
+                    Log.w(TAG, "accept failed", e)
+                    // A broken socket must not spin the CPU (and the battery) in a tight loop.
+                    try { Thread.sleep(200) } catch (_: InterruptedException) { }
+                }
             }
         }
     }
@@ -88,7 +94,14 @@ object TileServer {
                     if (header.isEmpty()) break
                 }
                 val path = requestLine.split(' ').getOrNull(1) ?: return
-                val (status, type, body) = respond(path)
+                // One bad tile (corrupt data, no memory) answers 404; it must not drop the connection
+                // other tiles are waiting on, or crash the app from this thread.
+                val (status, type, body) = try {
+                    respond(path)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "tile failed: $path", e)
+                    notFound()
+                }
                 output.write(
                     ("HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
                         "Cache-Control: no-store\r\nConnection: keep-alive\r\n\r\n").toByteArray(Charsets.US_ASCII),
@@ -97,7 +110,7 @@ object TileServer {
                 output.flush()
             }
         } catch (_: SocketTimeoutException) {
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.d(TAG, "connection ended: ${e.message}")
         }
     }
@@ -147,7 +160,9 @@ object TileServer {
             if (size < 1) return null
             val ox = (x - ((x shr up) shl up)) * size
             val oy = (y - ((y shr up) shl up)) * size
-            val piece = Bitmap.createBitmap(bitmap, ox, oy, size, minOf(size, bitmap.height - oy))
+            val pieceHeight = minOf(size, bitmap.height - oy)
+            if (pieceHeight < 1 || ox + size > bitmap.width) return null
+            val piece = Bitmap.createBitmap(bitmap, ox, oy, size, pieceHeight)
             val scaled = Bitmap.createScaledBitmap(piece, bitmap.width, bitmap.height, true)
             val out = ByteArrayOutputStream()
             val jpeg = MapFiles.sniff(parent) == "jpg"

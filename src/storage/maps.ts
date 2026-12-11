@@ -3,8 +3,8 @@
  * preferences. Tracks and offline map files are big, so they live in native
  * files instead (see utils/mapNative.ts).
  */
-import { CoordFormat, LngLat, MapMark, MapPrefs, MapRoute, MapUnits, MarkKind, OnlineMap } from '../types/types';
-import { KEYS, isNumber, isString, readList, readObject, updateList, upsertById, withoutId, writeJson } from './core';
+import { CoordFormat, LngLat, MapMark, MapNav, MapPrefs, MapRoute, MapUnits, MarkKind, OnlineMap } from '../types/types';
+import { KEYS, isNumber, parseJson, isString, readList, readObject, readParsed, updateList, upsertById, withoutId, writeJson, writeRaw } from './core';
 
 export const MARK_KINDS: MarkKind[] = ['spot', 'fish', 'anchor', 'danger', 'flag', 'home', 'camp'];
 const UNITS: MapUnits[] = ['metric', 'nautical', 'imperial'];
@@ -110,3 +110,23 @@ const toMapPrefs = (v: any): MapPrefs => {
 export const getMapPrefs = (): Promise<MapPrefs> => readObject(KEYS.mapPrefs, toMapPrefs);
 
 export const setMapPrefs = (prefs: MapPrefs): Promise<boolean> => writeJson(KEYS.mapPrefs, prefs);
+
+const toNav = (raw: string | null): MapNav | null => {
+    const v: any = parseJson(raw);
+    if (v?.kind === 'mark') {
+        const mark = toMark(v.mark);
+        return mark ? { kind: 'mark', mark } : null;
+    }
+    if (v?.kind === 'route') {
+        const route = toRoute(v.route);
+        return route ? { kind: 'route', route, leg: Math.max(0, Math.min(route.points.length - 2, Math.floor(Number(v.leg) || 0))) } : null;
+    }
+    return null;
+};
+
+/** The navigation in progress, or null. */
+export const getMapNav = (): Promise<MapNav | null> => readParsed(KEYS.mapNav, toNav);
+
+/** Saves the navigation in progress; null clears it. */
+export const setMapNav = (nav: MapNav | null): Promise<boolean> =>
+    nav ? writeJson(KEYS.mapNav, nav) : writeRaw(KEYS.mapNav, '');

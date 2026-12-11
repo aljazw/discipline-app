@@ -40,6 +40,10 @@ export interface NavInfo {
     /** For routes: meters off the leg's line; positive = right of it. */
     offCourse?: number;
     arrived: boolean;
+    /** Waiting for the first position, or the position is old. */
+    gps?: 'waiting' | 'lost';
+    /** Seconds since the last position when it's lost. */
+    gpsAge?: number;
 }
 
 /** Where you're going: distance and bearing, the next turn, and a warning when off course. */
@@ -66,7 +70,11 @@ export const NavBanner: React.FC<{ nav: NavInfo; units: MapUnits; onStop: () => 
                     />
                 </View>
                 <View style={styles.flex}>
-                    {nav.arrived ? (
+                    {nav.gps === 'waiting' ? (
+                        <ThemedText size="large" weight="bold">
+                            Waiting for GPS…
+                        </ThemedText>
+                    ) : nav.arrived ? (
                         <ThemedText size="large" weight="bold">
                             Arrived
                         </ThemedText>
@@ -92,7 +100,15 @@ export const NavBanner: React.FC<{ nav: NavInfo; units: MapUnits; onStop: () => 
                 </View>
                 <IconButton icon="Close" accessibilityLabel="Stop navigation" onPress={onStop} />
             </View>
-            {off !== null && !nav.arrived && (
+            {nav.gps === 'lost' && (
+                <View style={[styles.offCourse, { backgroundColor: colors.redSoft }]}>
+                    <Icon name="Alert" size={14} tint={colors.primaryRed} />
+                    <ThemedText size="small" weight="medium" color="primaryRed" style={styles.offText}>
+                        GPS signal lost · numbers are {Math.round((nav.gpsAge ?? 0) / 1000)} s old
+                    </ThemedText>
+                </View>
+            )}
+            {off !== null && !nav.arrived && nav.gps !== 'waiting' && (
                 <View style={[styles.offCourse, { backgroundColor: colors.redSoft }]}>
                     <Icon name="Alert" size={14} tint={colors.primaryRed} />
                     <ThemedText size="small" weight="medium" color="primaryRed" style={styles.offText}>
@@ -114,6 +130,8 @@ export interface Fix {
     /** GPS course over ground, when moving. */
     course: number | null;
     accuracy: number | null;
+    /** When it arrived, epoch ms. */
+    at?: number;
 }
 
 /** A slim bar along the bottom: the map's tools, and the recording controls while recording. */

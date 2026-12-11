@@ -44,6 +44,7 @@ export const KEYS = {
     limitUsage: '@limit_usage',
     mapMarks: '@map_marks',
     mapRoutes: '@map_routes',
+    mapNav: '@map_nav',
     mapPrefs: '@map_prefs',
     todos: '@todos',
     /** When habits and tasks call (written for PlanCalls.kt, which arms them). */

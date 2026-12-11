@@ -68,10 +68,36 @@ export const boundsOf = (points: LngLat[]): { ne: LngLat; sw: LngLat } | null =>
     return { ne: [e, n], sw: [w, s] };
 };
 
+/** Meters one screen pixel covers at a latitude and (Web Mercator) zoom level. */
+export const metersPerPixel = (lat: number, zoom: number): number =>
+    (156543.03 * Math.cos(rad(lat))) / 2 ** zoom;
+
+/** The place closest to a tap, if it is within `pixels` of it on screen; null otherwise. */
+export const nearestPlace = <T extends { lat: number; lon: number }>(
+    places: T[],
+    tap: LngLat,
+    zoom: number,
+    pixels = 30,
+): T | null => {
+    let best: T | null = null;
+    let bestDistance = pixels * metersPerPixel(tap[1], zoom);
+    for (const place of places) {
+        const d = distance(tap, [place.lon, place.lat]);
+        if (d <= bestDistance) {
+            best = place;
+            bestDistance = d;
+        }
+    }
+    return best;
+};
+
 // ---- Route following ----------------------------------------------------------
 
 /** Within this distance of a route point it counts as reached. */
 export const ARRIVE_METERS = 25;
+
+/** A corner counts as passed (not just reached) only within this distance of the leg's line. */
+const PASSED_CORRIDOR_METERS = 150;
 
 export interface RouteProgress {
     /** The leg being sailed / ridden: from points[leg] to points[leg + 1]. */
@@ -99,7 +125,11 @@ export const routeProgress = (points: LngLat[], pos: LngLat, leg: number): Route
         const from = points[current];
         const to = points[current + 1];
         const reached = distance(pos, to) <= ARRIVE_METERS;
-        const passed = current + 1 < last && alongTrack(from, to, pos) > distance(from, to);
+        // Passed the corner only while still near the leg's line: far off it, "past the end" means nothing.
+        const passed =
+            current + 1 < last &&
+            alongTrack(from, to, pos) > distance(from, to) &&
+            Math.abs(crossTrack(from, to, pos)) <= PASSED_CORRIDOR_METERS;
         if (!reached && !passed) {
             break;
         }
