@@ -493,7 +493,11 @@ const SettingsScreen: React.FC = () => {
                 {/* ---- About ---- */}
                 <SectionHeader title="About" />
                 <ListGroup>
-                    <KeyValueRow label="Version" value={APP_VERSION} />
+                    <ListRow icon="Info" title="Version">
+                        <ThemedText weight="medium" color="muted" tabular>
+                            {APP_VERSION}
+                        </ThemedText>
+                    </ListRow>
                 </ListGroup>
 
                 <ThemedText size="tiny" color="muted" align="center" style={styles.footer}>

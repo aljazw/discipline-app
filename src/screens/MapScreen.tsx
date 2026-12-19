@@ -619,15 +619,18 @@ const MapScreen: React.FC = () => {
         }
     };
 
-    const onMarkPress = (e: { features: GeoJSON.Feature[] }) => {
+    const onMarkPress = (e: { features: GeoJSON.Feature[]; coordinates?: { latitude: number; longitude: number } }) => {
+        if (mode !== 'browse') {
+            // Adding a mark or drawing: the tap goes on the map exactly where it was, even next to a mark.
+            const c = e.coordinates;
+            if (c && Number.isFinite(c.latitude) && Number.isFinite(c.longitude)) {
+                onMapPress({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [c.longitude, c.latitude] } });
+            }
+            return;
+        }
         const id = e.features[0]?.properties?.id;
         const m = shownMarks.find(x => x.id === id);
         if (!m) {
-            return;
-        }
-        if (mode !== 'browse') {
-            // Adding a mark or drawing: the tap counts on the map, snapped to this mark.
-            onMapPress({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [m.lon, m.lat] } });
             return;
         }
         featurePressAt.current = Date.now();
@@ -901,9 +904,8 @@ const MapScreen: React.FC = () => {
             // Drawn only: taps pass through to the map and land on the marks-hit layer.
             shownMarks.map(m => (
                 <MarkerView key={m.id} coordinate={[m.lon, m.lat]} anchor={{ x: 0.5, y: 0.34 }} allowOverlap>
-                    <View pointerEvents="none">
-                        <MarkPin kind={m.kind} name={m.name} selected={selectedMarkId === m.id} />
-                    </View>
+                    {/* The pin must be the marker's only, direct child: the map centers that view on the point. */}
+                    <MarkPin kind={m.kind} name={m.name} selected={selectedMarkId === m.id} />
                 </MarkerView>
             )),
         [shownMarks, selectedMarkId],

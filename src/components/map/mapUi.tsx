@@ -57,8 +57,8 @@ export const MarkPin: React.FC<{ kind: MarkKind; name?: string; selected?: boole
     onPress,
 }) => {
     const style = MARK_STYLE[kind];
-    return (
-        <Pressable onPress={onPress} hitSlop={8} style={styles.pin} accessibilityLabel={name ?? style.label}>
+    const content = (
+        <>
             <View style={styles.discBox}>
                 <View style={[styles.disc, { backgroundColor: style.color }, selected && styles.discSelected]}>
                     <Icon name={style.icon} size={selected ? 17 : 14} tint="#FFFFFF" strokeWidth={2.2} />
@@ -71,7 +71,17 @@ export const MarkPin: React.FC<{ kind: MarkKind; name?: string; selected?: boole
                     </ThemedText>
                 </View>
             )}
+        </>
+    );
+    // On the map pins only draw: taps go through to the map's own hit layer.
+    return onPress ? (
+        <Pressable onPress={onPress} hitSlop={8} style={styles.pin} accessibilityLabel={name ?? style.label}>
+            {content}
         </Pressable>
+    ) : (
+        <View pointerEvents="none" style={styles.pin} accessibilityLabel={name ?? style.label}>
+            {content}
+        </View>
     );
 };
 
