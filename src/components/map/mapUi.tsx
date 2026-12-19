@@ -59,8 +59,10 @@ export const MarkPin: React.FC<{ kind: MarkKind; name?: string; selected?: boole
     const style = MARK_STYLE[kind];
     return (
         <Pressable onPress={onPress} hitSlop={8} style={styles.pin} accessibilityLabel={name ?? style.label}>
-            <View style={[styles.disc, { backgroundColor: style.color }, selected && styles.discSelected]}>
-                <Icon name={style.icon} size={14} tint="#FFFFFF" strokeWidth={2.2} />
+            <View style={styles.discBox}>
+                <View style={[styles.disc, { backgroundColor: style.color }, selected && styles.discSelected]}>
+                    <Icon name={style.icon} size={selected ? 17 : 14} tint="#FFFFFF" strokeWidth={2.2} />
+                </View>
             </View>
             {!!name && (
                 <View style={styles.label}>
@@ -76,10 +78,12 @@ export const MarkPin: React.FC<{ kind: MarkKind; name?: string; selected?: boole
 /** A numbered survey marker: a small disc with its number, and its note under it. */
 export const NumberPin: React.FC<{ number: number; color: string; text?: string | null }> = ({ number, color, text }) => (
     <View style={styles.pin} accessibilityLabel={`Marker ${number}${text ? `, ${text}` : ''}`}>
-        <View style={[styles.disc, styles.numberDisc, { backgroundColor: color }]}>
-            <ThemedText size="tiny" weight="bold" style={styles.number}>
-                {number}
-            </ThemedText>
+        <View style={styles.discBox}>
+            <View style={[styles.disc, styles.numberDisc, { backgroundColor: color }]}>
+                <ThemedText size="tiny" weight="bold" style={styles.number}>
+                    {number}
+                </ThemedText>
+            </View>
         </View>
         {!!text && (
             <View style={styles.label}>
@@ -150,11 +154,20 @@ const styles = StyleSheet.create({
         borderWidth: shapes.borderWidth.thin,
         alignItems: 'center',
         justifyContent: 'center',
-        elevation: shapes.elevation.medium,
+        // No elevation: over the map Android draws its shadow as a grey square.
     },
+    // Pins have no shadows or scaling: Android cuts anything outside a marker's box.
     pin: {
         alignItems: 'center',
         maxWidth: 120,
+        padding: 2,
+    },
+    /** Fixed room for the disc, so a selected (bigger) disc fits and the pin never moves. */
+    discBox: {
+        width: 36,
+        height: 36,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     disc: {
         width: 26,
@@ -164,7 +177,6 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         borderWidth: 2,
         borderColor: '#FFFFFF',
-        elevation: shapes.elevation.low,
     },
     numberDisc: {
         width: 22,
@@ -175,14 +187,19 @@ const styles = StyleSheet.create({
         color: '#FFFFFF',
     },
     discSelected: {
-        transform: [{ scale: 1.25 }],
+        width: 34,
+        height: 34,
+        borderRadius: 17,
+        borderWidth: 3,
     },
     label: {
         marginTop: 2,
         paddingHorizontal: 5,
         paddingVertical: 1,
         borderRadius: shapes.borderRadius.small,
-        backgroundColor: 'rgba(255,255,255,0.88)',
+        backgroundColor: 'rgba(255,255,255,0.92)',
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: 'rgba(0,0,0,0.15)',
     },
     labelText: {
         color: '#1A1C20',

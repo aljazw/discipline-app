@@ -603,9 +603,13 @@ class BlockAccessibilityService : AccessibilityService() {
         for (item in blockedList) {
             if (!item.isActive(currentDay, now)) continue
 
-            val matchingNodes = root.findAccessibilityNodeInfosByText(item.url).orEmpty()
+            // A name-only entry ("piratebay") finds the name, then checks it's the site itself
+            // (piratebay.to, piratebay.org), not a search for it or a longer name.
+            val name = SiteMatch.nameOnly(item.url)
+            val matchingNodes = root.findAccessibilityNodeInfosByText(name ?: item.url).orEmpty()
             val valid = matchingNodes.any { node ->
-                node.className == "android.widget.EditText" && !node.isFocused
+                node.className == "android.widget.EditText" && !node.isFocused &&
+                    (name == null || SiteMatch.hostOf(node.text?.toString() ?: "")?.let { SiteMatch.hostHasName(it, name) } == true)
             }
             matchingNodes.forEach { it.recycleCompat() }
             if (!valid) continue

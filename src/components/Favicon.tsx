@@ -11,7 +11,8 @@ const Favicon: React.FC<FaviconsProps> = ({ url, size = 24, style }) => {
     const [useFallback, setUseFallback] = useState(false);
 
     const getFaviconUrl = (cleanUrl: string): string | undefined => {
-        if (!cleanUrl) {
+        // A name-only block ("piratebay.*") has no single site to show.
+        if (!cleanUrl || cleanUrl.endsWith('.*')) {
             return undefined;
         }
         try {

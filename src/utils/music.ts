@@ -214,14 +214,14 @@ export const nextRepeat = (mode: RepeatMode): RepeatMode => REPEATS[(REPEATS.ind
 
 const NEW_MEDIA_PERMISSIONS = Platform.OS === 'android' && Number(Platform.Version) >= 33;
 
-/** Songs, and from Android 13 the sound of mp4 videos (a separate permission). */
+/** Songs, and from Android 13 the sound of videos (a separate permission). */
 const LIBRARY_PERMISSIONS = NEW_MEDIA_PERMISSIONS
     ? [PermissionsAndroid.PERMISSIONS.READ_MEDIA_AUDIO, PermissionsAndroid.PERMISSIONS.READ_MEDIA_VIDEO]
     : [PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE];
 
 export type LibraryAccess = 'granted' | 'ask' | 'blocked';
 
-/** Songs decide: with only video refused the library still opens, just without the mp4 files. */
+/** Songs decide: with only video refused the library still opens, just without the videos. */
 export const checkLibraryAccess = async (): Promise<LibraryAccess> =>
     (await PermissionsAndroid.check(LIBRARY_PERMISSIONS[0])) ? 'granted' : 'ask';
 
@@ -238,7 +238,7 @@ export const requestLibraryAccess = async (): Promise<LibraryAccess> => {
 
 let askedVideo = false;
 
-/** Android 13+: asks once per launch for the video permission, so mp4 files show up for people who had only allowed songs. */
+/** Android 13+: asks once per launch for the video permission, so videos show up for people who had only allowed songs. */
 export const ensureVideoAccess = async (): Promise<void> => {
     if (!NEW_MEDIA_PERMISSIONS || askedVideo) {
         return;
@@ -250,7 +250,7 @@ export const ensureVideoAccess = async (): Promise<void> => {
     }
 };
 
-/** Every audio file and mp4 video on the phone, by title. */
+/** Every audio file and video on the phone, by title. */
 export const getLibrary = async (): Promise<Track[]> => (Music ? parseLibrary(await Music.getLibrary()) : []);
 
 // ---- Folders ----------------------------------------------------------------

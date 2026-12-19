@@ -236,7 +236,7 @@ class MusicModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
     private fun queryLibrary(): JSONArray {
         val songs = JSONArray()
         queryAudio(songs)
-        // Without video access (Android 13+) the songs still show; only the mp4 files are left out.
+        // Without video access (Android 13+) the songs still show; only the videos are left out.
         try {
             queryVideos(songs)
         } catch (e: SecurityException) {
@@ -290,7 +290,7 @@ class MusicModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
             }
     }
 
-    /** mp4 videos, played as music (only their sound). Camera and screen recordings stay out of "All songs". */
+    /** Videos of any format (mp4, webm, mkv, 3gp…), played as music (only their sound). Camera and screen recordings stay out of "All songs". */
     private fun queryVideos(songs: JSONArray) {
         val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val folderColumn =
@@ -306,8 +306,8 @@ class MusicModule(private val ctx: ReactApplicationContext) : ReactContextBaseJa
         ctx.contentResolver.query(
             collection,
             columns,
-            "${MediaStore.Video.Media.MIME_TYPE} = ?",
-            arrayOf("video/mp4"),
+            null,
+            null,
             "${MediaStore.Video.Media.TITLE} COLLATE NOCASE",
         )?.use { c ->
             val id = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)

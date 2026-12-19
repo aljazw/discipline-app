@@ -1,4 +1,5 @@
 import { APP_NAME } from '../constants/brand';
+import { APP_VERSION } from '../constants/version';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import React, { useCallback, useState } from 'react';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -487,6 +488,12 @@ const SettingsScreen: React.FC = () => {
                         description={`Restore from a ${APP_NAME} backup file`}
                         onPress={pickImport}
                     />
+                </ListGroup>
+
+                {/* ---- About ---- */}
+                <SectionHeader title="About" />
+                <ListGroup>
+                    <KeyValueRow label="Version" value={APP_VERSION} />
                 </ListGroup>
 
                 <ThemedText size="tiny" color="muted" align="center" style={styles.footer}>

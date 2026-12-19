@@ -13,7 +13,7 @@ import IconTile from '../components/IconTile';
 import Chip from '../components/Chip';
 import ChipGroup from '../components/ChipGroup';
 import SectionHeader from '../components/SectionHeader';
-import { toBlockableUrl } from '../utils/urlHelpers';
+import { isNameOnlySite, toBlockableUrl } from '../utils/urlHelpers';
 import { gutter, shapes, spacing } from '../theme/tokens';
 import { ThemedText } from '../components/ThemedText';
 import { ThemedView } from '../components/ThemedView';
@@ -116,6 +116,8 @@ const BlockScreen: React.FC = () => {
                                                 <ThemedText size="small" color="muted">
                                                     {blocked.has(websiteUrl)
                                                         ? 'Already on your list'
+                                                        : isNameOnlySite(websiteUrl)
+                                                        ? 'Any ending: .com, .to, .org…'
                                                         : 'Tap to set a schedule'}
                                                 </ThemedText>
                                             </View>
@@ -165,7 +167,11 @@ const BlockScreen: React.FC = () => {
                                 text="Type just the domain — facebook.com instead of https://www.facebook.com."
                             />
                             <Tip n={2} text="To block only one section, include the path, like facebook.com/watch." />
-                            <Tip n={3} text="After adding, choose the days and hours the block should apply." />
+                            <Tip
+                                n={3}
+                                text="Site keeps changing its ending? Type just the name, like piratebay, to block it on .to, .org and any other."
+                            />
+                            <Tip n={4} text="After adding, choose the days and hours the block should apply." />
                         </ThemedView>
                     </FadeIn>
                 </ScrollView>

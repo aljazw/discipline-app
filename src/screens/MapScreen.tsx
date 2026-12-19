@@ -619,6 +619,22 @@ const MapScreen: React.FC = () => {
         }
     };
 
+    const onMarkPress = (e: { features: GeoJSON.Feature[] }) => {
+        const id = e.features[0]?.properties?.id;
+        const m = shownMarks.find(x => x.id === id);
+        if (!m) {
+            return;
+        }
+        if (mode !== 'browse') {
+            // Adding a mark or drawing: the tap counts on the map, snapped to this mark.
+            onMapPress({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [m.lon, m.lat] } });
+            return;
+        }
+        featurePressAt.current = Date.now();
+        haptics.tap();
+        setSelection({ kind: 'mark', mark: m });
+    };
+
     const onTrackPress = (e: { features: GeoJSON.Feature[] }) => {
         const id = e.features[0]?.properties?.id;
         const t = tracks.find(x => x.id === id) ?? null;
@@ -877,6 +893,33 @@ const MapScreen: React.FC = () => {
     );
     const draftShape = useMemo(() => collection(draft.length > 1 ? [line(draft)] : []), [draft]);
     const draftPoints = useMemo(() => points(draft), [draft]);
+    // Pins are React views the map moves every frame: built only when the marks or the
+    // selection change, not on every GPS update, so zooming and panning stay smooth.
+    const selectedMarkId = selection?.kind === 'mark' ? selection.mark.id : null;
+    const markPins = useMemo(
+        () =>
+            // Drawn only: taps pass through to the map and land on the marks-hit layer.
+            shownMarks.map(m => (
+                <MarkerView key={m.id} coordinate={[m.lon, m.lat]} anchor={{ x: 0.5, y: 0.34 }} allowOverlap>
+                    <View pointerEvents="none">
+                        <MarkPin kind={m.kind} name={m.name} selected={selectedMarkId === m.id} />
+                    </View>
+                </MarkerView>
+            )),
+        [shownMarks, selectedMarkId],
+    );
+    /** Where marks catch taps: the pins themselves don't reliably get touches on Android. */
+    const marksHitShape = useMemo(
+        () =>
+            collection(
+                shownMarks.map(m => ({
+                    type: 'Feature',
+                    properties: { id: m.id },
+                    geometry: { type: 'Point', coordinates: [m.lon, m.lat] },
+                })),
+            ),
+        [shownMarks],
+    );
     const selectedRoute = selection?.kind === 'route' ? selection.route : null;
     const selectedRouteShape = useMemo(
         () => collection(selectedRoute ? [line(selectedRoute.points)] : []),
@@ -895,6 +938,7 @@ const MapScreen: React.FC = () => {
             live: { lineColor: colors.primaryRed, lineWidth: 4, lineCap: 'round', lineJoin: 'round' } as const,
             survey: { lineColor: SURVEY_COLOR, lineWidth: 4.5, lineCap: 'round', lineJoin: 'round' } as const,
             draft: { lineColor: drawColor, lineWidth: 3, lineDasharray: [2, 1] },
+            markHit: { circleRadius: 18, circleColor: '#000000', circleOpacity: 0.01 },
             draftPoints: { circleRadius: 5, circleColor: '#FFFFFF', circleStrokeWidth: 2.5, circleStrokeColor: drawColor },
         }),
         [colors, drawColor],
@@ -1111,23 +1155,13 @@ const MapScreen: React.FC = () => {
                     />
                 </ShapeSource>
 
-                {shownMarks.map(m => (
-                    <MarkerView key={m.id} coordinate={[m.lon, m.lat]} anchor={{ x: 0.5, y: 0.25 }} allowOverlap>
-                        <MarkPin
-                            kind={m.kind}
-                            name={m.name}
-                            selected={selection?.kind === 'mark' && selection.mark.id === m.id}
-                            onPress={() => {
-                                if (mode === 'browse') {
-                                    featurePressAt.current = Date.now();
-                                    setSelection({ kind: 'mark', mark: m });
-                                }
-                            }}
-                        />
-                    </MarkerView>
-                ))}
+                <ShapeSource id="marks-hit" shape={marksHitShape} onPress={onMarkPress} hitbox={{ width: 44, height: 44 }}>
+                    <CircleLayer id="marks-hit-area" style={layers.markHit} />
+                </ShapeSource>
+
+                {markPins}
                 {surveyMarkers.map(m => (
-                    <MarkerView key={`survey-${m.number}`} coordinate={[m.lon!, m.lat!]} anchor={{ x: 0.5, y: 0.25 }} allowOverlap>
+                    <MarkerView key={`survey-${m.number}`} coordinate={[m.lon!, m.lat!]} anchor={{ x: 0.5, y: 0.34 }} allowOverlap>
                         <NumberPin number={m.number} color={SURVEY_COLOR} text={m.text} />
                     </MarkerView>
                 ))}

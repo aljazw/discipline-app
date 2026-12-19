@@ -6,8 +6,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
@@ -47,6 +49,17 @@ class MusicService : MediaSessionService() {
         override fun onEvents(player: Player, events: Player.Events) {
             // Stopped and cleared: nothing left to stop.
             if (player.mediaItemCount == 0 && (sleepAt > 0 || sleepEndOfSong)) clearSleep()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            // A file it can't play (an odd video format, a damaged song) skips to the next one instead of stopping.
+            val player = session?.player ?: return
+            Log.w(TAG, "Can't play this file, skipping", error)
+            if (player.hasNextMediaItem()) {
+                player.seekToNextMediaItem()
+                player.prepare()
+                player.play()
+            }
         }
     }
 
@@ -92,6 +105,10 @@ class MusicService : MediaSessionService() {
             // Pauses when headphones are unplugged.
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build()
+        // Only the sound of videos is played: skipping the picture saves battery and plays formats the phone can't show.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             .build()
         player.addListener(playerListener)
         val openApp = PendingIntent.getActivity(
@@ -180,6 +197,7 @@ class MusicService : MediaSessionService() {
     }
 
     companion object {
+        private const val TAG = "MusicService"
         const val SLEEP_COMMAND = "com.disciplineapp.music.SLEEP"
         const val CLOSE_COMMAND = "com.disciplineapp.music.CLOSE"
         const val SLEEP_MINUTES = "minutes"

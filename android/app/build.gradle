@@ -79,6 +79,9 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
+// The release number, kept in version.json at the project root (also shown in Settings).
+def appRelease = new groovy.json.JsonSlurper().parse(file("../../version.json")).release as int
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -89,8 +92,9 @@ android {
         applicationId "com.disciplineapp"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // From version.json, which scripts/release.sh bumps on every release.
+        versionCode appRelease
+        versionName "0.${appRelease}"
     }
     signingConfigs {
         debug {

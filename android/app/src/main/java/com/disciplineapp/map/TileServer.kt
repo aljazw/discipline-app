@@ -178,8 +178,41 @@ object TileServer {
     private fun database(id: String): SQLiteDatabase? = databases[id] ?: synchronized(databases) {
         databases[id] ?: MapFiles.find(appContext, id)
             ?.takeIf { it.extension.lowercase() == "mbtiles" }
+            ?.also { ensureTileIndex(it) }
             ?.let { runCatching { MapFiles.openMbtiles(it) }.getOrNull() }
             ?.also { databases[id] = it }
+    }
+
+    /**
+     * Some chart files come without an index on their tiles, so every tile read
+     * searches the whole file: the map stutters on each zoom. Adds the index once
+     * (the file is the app's own copy); files whose tiles are a view are left alone.
+     */
+    private fun ensureTileIndex(file: File) {
+        try {
+            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                val isTable = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tiles'", null)
+                    .use { it.moveToFirst() }
+                if (!isTable) return
+                val indexed = db.rawQuery(
+                    "EXPLAIN QUERY PLAN SELECT tile_data FROM tiles WHERE zoom_level = 1 AND tile_column = 1 AND tile_row = 1",
+                    null,
+                ).use { c ->
+                    var usesIndex = false
+                    while (c.moveToNext()) {
+                        val detail = c.getString(c.columnCount - 1) ?: ""
+                        if (detail.contains("INDEX", true) || detail.contains("PRIMARY KEY", true)) usesIndex = true
+                    }
+                    usesIndex
+                }
+                if (!indexed) {
+                    Log.i(TAG, "adding tile index to ${file.name}")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS tiles_zxy ON tiles (zoom_level, tile_column, tile_row)")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "tile index check failed for ${file.name}", e)
+        }
     }
 
     private fun unzip(data: ByteArray): ByteArray =

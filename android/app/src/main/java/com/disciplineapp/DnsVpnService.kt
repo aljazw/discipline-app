@@ -90,6 +90,8 @@ class DnsVpnService : VpnService() {
     @Volatile private var underlying: Network? = null
 
     @Volatile private var blockedDomains: Set<String> = emptySet()
+    /** Name-only entries ("piratebay"): blocked with any ending. */
+    @Volatile private var blockedNames: Set<String> = emptySet()
     @Volatile private var vacation: Vacation? = null
     private lateinit var prefs: SharedPreferences
 
@@ -535,8 +537,8 @@ class DnsVpnService : VpnService() {
 
     private fun reloadBlockedDomains() {
         val json = prefs.getString(PREF_BLOCKED, null)
-        if (json.isNullOrEmpty()) { blockedDomains = emptySet(); return }
-        blockedDomains = try {
+        if (json.isNullOrEmpty()) { blockedDomains = emptySet(); blockedNames = emptySet(); ruleCount = 0; return }
+        val entries = try {
             val type = object : TypeToken<List<BlockedWebsite?>>() {}.type
             val list: List<BlockedWebsite?> = Gson().fromJson(json, type) ?: emptyList()
             list.asSequence()
@@ -546,15 +548,16 @@ class DnsVpnService : VpnService() {
                 // Sites with a daily limit stay reachable until it's used up; the accessibility layer times them.
                 .filter { (it.limit ?: 0) <= 0 }
                 .mapNotNull { it.websiteUrl }
-                .map { domainOf(it) }
-                .filter { it.isNotEmpty() }
-                .toSet()
+                .toList()
         } catch (e: Exception) {
             Log.e(TAG, "parse blocked list failed", e)
-            emptySet()
+            emptyList()
         }
-        ruleCount = blockedDomains.size
-        Log.d(TAG, "DNS blocked domains: $blockedDomains")
+        val (names, domains) = entries.partition { SiteMatch.nameOnly(it) != null }
+        blockedNames = names.mapNotNull { SiteMatch.nameOnly(it) }.toSet()
+        blockedDomains = domains.map { domainOf(it) }.filter { it.isNotEmpty() }.toSet()
+        ruleCount = blockedDomains.size + blockedNames.size
+        Log.d(TAG, "DNS blocked domains: $blockedDomains, names: $blockedNames")
     }
 
     private fun domainOf(url: String): String =
@@ -566,7 +569,9 @@ class DnsVpnService : VpnService() {
 
     private fun isBlocked(host: String): Boolean {
         val name = host.trimEnd('.')
-        return vacation?.isActive() != true && blockedDomains.any { name == it || name.endsWith(".$it") }
+        if (vacation?.isActive() == true) return false
+        return blockedDomains.any { name == it || name.endsWith(".$it") } ||
+            blockedNames.any { SiteMatch.hostHasName(name, it) }
     }
 
     // ---- foreground ------------------------------------------------------
