@@ -436,7 +436,7 @@ const MapLibraryScreen: React.FC = () => {
                 title={surveyMenu?.name ?? ''}
                 message={
                     surveyMenu
-                        ? `Moving ${formatClock(surveyMenu.activeMovementMs)} of ${formatClock(surveyMenu.totalElapsedMs)} since the camera started · ${formatDistance(surveyMenu.distance, units)}. Export the GPS track as GPX, or everything (times, events, markers, points) as JSON.`
+                        ? `Moving ${formatClock(surveyMenu.activeMovementMs)} of ${formatClock(surveyMenu.totalElapsedMs)} since the camera started · ${formatDistance(surveyMenu.distance, units)}. Export the GPS track as GPX, or everything (times, line and depth, markers, points) as JSON.`
                         : undefined
                 }
                 icon="Download"

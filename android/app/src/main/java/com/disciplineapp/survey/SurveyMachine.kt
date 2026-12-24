@@ -29,6 +29,8 @@ object SurveyEventType {
     const val PAUSED = "PAUSED"
     const val RESUMED = "RESUMED"
     const val MARKER_ADDED = "MARKER_ADDED"
+    /** Line out or water depth was entered, changed or cleared; the event holds both values from then on. */
+    const val LINE_DEPTH_CHANGED = "LINE_DEPTH_CHANGED"
     const val SURVEY_STOPPED = "SURVEY_STOPPED"
     const val SURVEY_DISCARDED = "SURVEY_DISCARDED"
     /** No GPS fix for [SurveyRecord.SIGNAL_LOST_MS] while moving, or GPS turned off. */
@@ -85,6 +87,9 @@ data class SurveyPoint(
     val gpsTime: Long,
     val segment: Int,
     val provider: String? = null,
+    /** What was entered when this point was taken, in meters; null = not given. */
+    val lineOut: Double? = null,
+    val waterDepth: Double? = null,
 )
 
 data class SurveyEvent(
@@ -106,7 +111,16 @@ data class SurveyEvent(
     var text: String? = null,
     /** Marker number, 1, 2, 3... within the survey. */
     val number: Int? = null,
+    /** LINE_DEPTH_CHANGED only, in meters; null = not given. */
+    val lineOut: Double? = null,
+    val waterDepth: Double? = null,
 )
+
+/** The two optional values the user can type in during a survey. */
+enum class SurveyValue { LINE_OUT, WATER_DEPTH }
+
+/** A stretch of the survey with the same line out and water depth (meters). `end` is null while it still holds. */
+data class LineDepthSpan(val start: Moment, val end: Moment?, val lineOut: Double?, val waterDepth: Double?)
 
 /** A period with no GPS collection. `end` is null while still paused. */
 data class Pause(val start: Moment, val end: Moment?) {
@@ -196,6 +210,37 @@ class SurveyRecord(
         return true
     }
 
+    // ---- line out and water depth -----------------------------------------------
+
+    /** The LINE_DEPTH_CHANGED event in force at [mono], if anything was entered by then. */
+    private fun lineDepthAt(mono: Long) =
+        events.lastOrNull { it.type == SurveyEventType.LINE_DEPTH_CHANGED && it.mono <= mono }
+
+    val lineOut get() = lineDepthAt(Long.MAX_VALUE)?.lineOut
+    val waterDepth get() = lineDepthAt(Long.MAX_VALUE)?.waterDepth
+
+    /**
+     * Sets (or with null clears) one value from [at] on. Everything recorded
+     * before keeps its value. False when it already was [meters].
+     */
+    fun setValue(value: SurveyValue, meters: Double?, at: Moment): Boolean {
+        check(state.active) { "Line and depth need a running survey." }
+        check(meters == null || meters in 0.0..MAX_METERS) { "Enter a number from 0 to ${MAX_METERS.toInt()} m." }
+        val line = if (value == SurveyValue.LINE_OUT) meters else lineOut
+        val depth = if (value == SurveyValue.WATER_DEPTH) meters else waterDepth
+        if (line == lineOut && depth == waterDepth) return false
+        event(SurveyEventType.LINE_DEPTH_CHANGED, at, lineOut = line, waterDepth = depth)
+        return true
+    }
+
+    /** The survey split up by line out and water depth, from the first value entered to the stop. */
+    fun lineDepthSpans(): List<LineDepthSpan> {
+        val changes = events.filter { it.type == SurveyEventType.LINE_DEPTH_CHANGED }
+        return changes.mapIndexed { i, e ->
+            LineDepthSpan(Moment(e.utc, e.mono), changes.getOrNull(i + 1)?.let { Moment(it.utc, it.mono) } ?: stop, e.lineOut, e.waterDepth)
+        }
+    }
+
     data class FixResult(val point: SurveyPoint?, val eventsChanged: Boolean)
 
     /** Takes in a GPS fix; returns the point to store, if the survey is collecting. */
@@ -220,6 +265,8 @@ class SurveyRecord(
             changed = true
         }
         if (state != SurveyState.MOVING || fix.mono < segmentStartMono) return FixResult(null, changed)
+        // By the time of the fix, so one delivered late still gets the value that held then.
+        val entered = lineDepthAt(fix.mono)
         val point = SurveyPoint(
             utc = at.utc - (at.mono - fix.mono),
             mono = fix.mono,
@@ -232,6 +279,8 @@ class SurveyRecord(
             gpsTime = fix.gpsTime,
             segment = segment,
             provider = fix.provider,
+            lineOut = entered?.lineOut,
+            waterDepth = entered?.waterDepth,
         )
         lastPoint?.let { last ->
             // Badly placed fixes are kept as points but don't add to the distance.
@@ -318,9 +367,16 @@ class SurveyRecord(
 
     // ---- helpers --------------------------------------------------------------
 
-    private fun event(type: String, at: Moment, text: String? = null, number: Int? = null): SurveyEvent {
+    private fun event(
+        type: String,
+        at: Moment,
+        text: String? = null,
+        number: Int? = null,
+        lineOut: Double? = null,
+        waterDepth: Double? = null,
+    ): SurveyEvent {
         val fix = lastFix
-        val e = SurveyEvent(type = type, utc = at.utc, mono = at.mono, text = text, number = number)
+        val e = SurveyEvent(type = type, utc = at.utc, mono = at.mono, text = text, number = number, lineOut = lineOut, waterDepth = waterDepth)
         if (fix != null && at.mono - fix.mono <= FRESH_FIX_MS) {
             e.lat = fix.lat; e.lon = fix.lon; e.accuracy = fix.accuracy
             e.fixAgeMs = at.mono - fix.mono
@@ -350,6 +406,8 @@ class SurveyRecord(
         const val SIGNAL_LOST_MS = 5_000L
         /** Fixes worse than this (m) are stored but not counted in the distance. */
         const val DISTANCE_MAX_ACCURACY = 30.0
+        /** Longest line / deepest water that can be entered (m); more is a typing mistake. */
+        const val MAX_METERS = 5_000.0
 
         fun metersBetween(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val r = 6_371_008.8

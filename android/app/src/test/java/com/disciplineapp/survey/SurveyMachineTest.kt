@@ -1,9 +1,12 @@
 package com.disciplineapp.survey
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -312,5 +315,96 @@ class SurveyMachineTest {
         // Only the 60 s with GPS count as moving.
         assertEquals(60_000L, rec.activeMovementMs(restarted.mono))
         assertEquals(180_000L, rec.surveyElapsedMs(restarted.mono))
+    }
+
+    @Test
+    fun lineAndDepthCountFromWhenTheyAreEnteredAndEarlierPointsKeepTheirs() {
+        val rec = survey()
+        record(rec, SurveyAction.START_CAMERA)
+        record(rec, SurveyAction.START_MOVING)
+        advance(1000)
+        val none = rec.onFix(fix(), now()).point!!
+        assertNull(none.lineOut)
+        assertNull(none.waterDepth)
+
+        advance(500)
+        val first = now()
+        assertTrue(rec.setValue(SurveyValue.LINE_OUT, 30.0, now()))
+        advance(500)
+        val a = rec.onFix(fix(), now()).point!!
+        assertEquals(30.0, a.lineOut!!, 0.0)
+        assertNull(a.waterDepth)
+
+        advance(500)
+        assertTrue(rec.setValue(SurveyValue.WATER_DEPTH, 42.5, now()))
+        assertFalse("same value again adds nothing", rec.setValue(SurveyValue.WATER_DEPTH, 42.5, now()))
+        advance(1000)
+        assertTrue(rec.setValue(SurveyValue.LINE_OUT, 15.0, now()))
+        // Taken before the change, delivered after it: still 30 m of line.
+        assertEquals(30.0, rec.onFix(fix(ageMs = 200), now()).point!!.lineOut!!, 0.0)
+        advance(1000)
+        val b = rec.onFix(fix(), now()).point!!
+        assertEquals(15.0, b.lineOut!!, 0.0)
+        assertEquals(42.5, b.waterDepth!!, 0.0)
+
+        advance(1000)
+        record(rec, SurveyAction.STOP)
+        val spans = rec.lineDepthSpans()
+        assertEquals(listOf(30.0, 30.0, 15.0), spans.map { it.lineOut })
+        assertEquals(listOf(null, 42.5, 42.5), spans.map { it.waterDepth })
+        assertEquals(first, spans.first().start)
+        assertEquals(spans[1].start, spans[0].end)
+        assertEquals(rec.stop, spans.last().end)
+    }
+
+    @Test
+    fun lineAndDepthAreOptionalClearableAndChecked() {
+        val rec = survey()
+        assertThrows(IllegalStateException::class.java) { rec.setValue(SurveyValue.LINE_OUT, 30.0, now()) }
+        record(rec, SurveyAction.START_CAMERA)
+        assertFalse(rec.setValue(SurveyValue.LINE_OUT, null, now()))
+        assertTrue(rec.lineDepthSpans().isEmpty())
+        for (bad in listOf(-1.0, 5001.0, Double.NaN)) {
+            assertThrows(IllegalStateException::class.java) { rec.setValue(SurveyValue.LINE_OUT, bad, now()) }
+        }
+        assertTrue(rec.setValue(SurveyValue.LINE_OUT, 0.0, now()))
+        assertTrue(rec.setValue(SurveyValue.LINE_OUT, null, now()))
+        assertNull(rec.lineOut)
+        record(rec, SurveyAction.START_MOVING)
+        record(rec, SurveyAction.PAUSE)
+        assertTrue("also while paused", rec.setValue(SurveyValue.WATER_DEPTH, 20.0, now()))
+        assertEquals(SurveyState.PAUSED, rec.state)
+    }
+
+    @Test
+    fun lineAndDepthSurviveAProcessRestartAndAreInTheSavedFile() {
+        val rec = survey()
+        record(rec, SurveyAction.START_CAMERA)
+        rec.setValue(SurveyValue.LINE_OUT, 30.0, now())
+        advance(1000)
+        val back = SurveyJson.working(JSONObject(SurveyJson.working(rec).toString()))
+        assertEquals(30.0, back.lineOut!!, 0.0)
+        assertNull(back.waterDepth)
+
+        record(back, SurveyAction.START_MOVING)
+        advance(1000)
+        val p1 = back.onFix(fix(), now()).point!!
+        back.setValue(SurveyValue.LINE_OUT, 15.0, now())
+        advance(1000)
+        val p2 = back.onFix(fix(), now()).point!!
+        record(back, SurveyAction.STOP)
+        assertEquals(p1, SurveyJson.point(JSONObject(SurveyJson.point(p1).toString())))
+
+        val points = JSONArray().put(SurveyJson.point(p1)).put(SurveyJson.point(p2))
+        val saved = JSONObject(SurveyJson.finished(back, points).toString())
+        val spans = saved.getJSONArray("lineDepth")
+        assertEquals(2, spans.length())
+        assertEquals(30.0, spans.getJSONObject(0).getDouble("lineOutM"), 0.0)
+        assertTrue(spans.getJSONObject(0).isNull("waterDepthM"))
+        assertEquals(back.stop!!.mono, spans.getJSONObject(1).getJSONObject("end").getLong("mono"))
+        val savedPoints = saved.getJSONArray("points")
+        assertEquals(30.0, savedPoints.getJSONObject(0).getDouble("lineOutM"), 0.0)
+        assertEquals(15.0, savedPoints.getJSONObject(1).getDouble("lineOutM"), 0.0)
+        assertFalse(savedPoints.getJSONObject(1).has("waterDepthM"))
     }
 }

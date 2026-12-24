@@ -9,6 +9,7 @@
  */
 import { NativeModules } from 'react-native';
 import { APP_NAME } from '../constants/brand';
+import { MapUnits } from '../types/types';
 import { escapeXml, gpxNumber } from './gpx';
 import { logger } from './logger';
 
@@ -22,6 +23,7 @@ export type SurveyEventType =
     | 'PAUSED'
     | 'RESUMED'
     | 'MARKER_ADDED'
+    | 'LINE_DEPTH_CHANGED'
     | 'SURVEY_STOPPED'
     | 'SURVEY_DISCARDED'
     | 'GPS_LOST'
@@ -64,6 +66,9 @@ export interface LiveSurvey {
     lon: number | null;
     speed: number | null;
     provider: string | null;
+    /** Line in the water and water depth now, in meters; null = not given. */
+    lineOutM: number | null;
+    waterDepthM: number | null;
     markers: LiveMarker[];
 }
 
@@ -81,6 +86,9 @@ export interface SurveyEvent extends Moment {
     fixAgeMs: number | null;
     text?: string;
     number?: number;
+    /** LINE_DEPTH_CHANGED only: both values from then on, in meters. */
+    lineOutM?: number | null;
+    waterDepthM?: number | null;
 }
 
 export interface SurveyPoint extends Moment {
@@ -95,6 +103,9 @@ export interface SurveyPoint extends Moment {
     segment: number;
     /** "gps" = satellites; "fused" / "network" = rough fix while GPS had none. */
     provider?: string | null;
+    /** Meters, as entered when the point was taken; missing = not given. */
+    lineOutM?: number;
+    waterDepthM?: number;
 }
 
 export interface SurveySummary {
@@ -120,6 +131,8 @@ export interface Survey extends SurveySummary {
     stop: Moment;
     clock: { bootCount: number; monoOffsetMs: number; timeZone: string };
     pauses: { start: Moment; end: Moment; durationMs: number }[];
+    /** Stretches with the same line out and water depth; missing in surveys from before 0.12. */
+    lineDepth?: { start: Moment; end: Moment; lineOutM: number | null; waterDepthM: number | null }[];
     markers: SurveyEvent[];
     events: SurveyEvent[];
     points: SurveyPoint[];
@@ -141,6 +154,8 @@ export const IDLE_SURVEY: LiveSurvey = {
     lon: null,
     speed: null,
     provider: null,
+    lineOutM: null,
+    waterDepthM: null,
     markers: [],
 };
 
@@ -198,6 +213,8 @@ export const toLiveSurvey = (raw: unknown): LiveSurvey => {
         lon: numOrNull(v.lon),
         speed: numOrNull(v.speed),
         provider: typeof v.provider === 'string' ? v.provider : null,
+        lineOutM: numOrNull(v.lineOutM),
+        waterDepthM: numOrNull(v.waterDepthM),
         markers: toMarkers(v.markers),
     };
 };
@@ -249,19 +266,57 @@ export const appendPoints = (
     return next;
 };
 
+// ---- line out and water depth ---------------------------------------------------
+
+const FEET = 3.28084;
+
+/** Same limit as SurveyRecord.MAX_METERS. */
+const MAX_METERS = 5000;
+
+export const depthUnit = (units: MapUnits) => (units === 'imperial' ? 'ft' : 'm');
+
+/** Meters as the number to show or edit, one decimal at most: "30", "12.5". */
+export const depthValue = (meters: number, units: MapUnits) =>
+    String(Math.round(meters * (units === 'imperial' ? FEET : 1) * 10) / 10);
+
+export const formatDepth = (meters: number, units: MapUnits) => `${depthValue(meters, units)} ${depthUnit(units)}`;
+
+/** Typed text to meters: null when empty (clears the value), undefined when it isn't a usable number. */
+export const parseDepth = (text: string, units: MapUnits): number | null | undefined => {
+    const t = text.trim().replace(',', '.');
+    if (!t) {
+        return null;
+    }
+    if (!/^(\d+\.?\d*|\.\d+)$/.test(t)) {
+        return undefined;
+    }
+    const meters = Number(t) / (units === 'imperial' ? FEET : 1);
+    return meters <= MAX_METERS ? meters : undefined;
+};
+
 // ---- export -------------------------------------------------------------------
 
 const MARKER_LABEL = (e: SurveyEvent) => `Marker ${e.number ?? ''}${e.text ? ` · ${e.text}` : ''}`.trim();
+
+const LINE_DEPTH_LABEL = (e: SurveyEvent) =>
+    [
+        e.lineOutM != null ? `Line ${formatDepth(e.lineOutM, 'metric')}` : null,
+        e.waterDepthM != null ? `Depth ${formatDepth(e.waterDepthM, 'metric')}` : null,
+    ]
+        .filter(Boolean)
+        .join(' · ') || 'Line and depth cleared';
 
 const WAYPOINTS: Partial<Record<SurveyEventType, (e: SurveyEvent) => string>> = {
     MOVEMENT_STARTED: () => 'Start moving',
     SURVEY_STOPPED: () => 'Stop',
     MARKER_ADDED: MARKER_LABEL,
+    LINE_DEPTH_CHANGED: LINE_DEPTH_LABEL,
 };
 
 /**
  * GPX 1.1: the track with one segment per moving stretch (pauses are the gaps
- * between segments), plus waypoints for the start, stop and markers.
+ * between segments), plus waypoints for the start, stop,
+ * markers and changes of line out or water depth.
  */
 export const buildSurveyGpx = (survey: Survey): string => {
     const out: string[] = [
@@ -343,6 +398,10 @@ export const surveyNative = {
     discard: () => live(SurveyNative.discard()),
     addMarker: (text?: string) => live(SurveyNative.addMarker(text ?? null)),
     labelMarker: (markerNumber: number, text: string): Promise<boolean> => SurveyNative.labelMarker(markerNumber, text),
+
+    /** From now on, in meters; null clears it. */
+    setLineOut: (meters: number | null) => live(SurveyNative.setLineOut(meters)),
+    setWaterDepth: (meters: number | null) => live(SurveyNative.setWaterDepth(meters)),
 
     list: async (): Promise<SurveySummary[]> =>
         parse<SurveySummary[]>(await SurveyNative.list(), []).sort((a, b) => b.startedAt - a.startedAt),

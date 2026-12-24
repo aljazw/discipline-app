@@ -131,6 +131,8 @@ dependencies {
     implementation 'com.google.code.gson:gson:2.10.1'
 
     testImplementation 'junit:junit:4.13.2'
+    // The real org.json: Android's is only a stub in unit tests.
+    testImplementation 'org.json:json:20240303'
 
     // Music player: background playback with notification and lock-screen controls.
     implementation 'androidx.media3:media3-exoplayer:1.5.1'

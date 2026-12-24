@@ -35,7 +35,12 @@ export const useSurvey = () => {
         }
         busy.current = true;
         try {
+            const before = latest.current;
             const s = await surveyNative.state();
+            if (latest.current !== before) {
+                // A button press updated the state meanwhile; this answer is older.
+                return;
+            }
             if (s.id !== id.current) {
                 id.current = s.id;
                 count.current = 0;
@@ -50,7 +55,9 @@ export const useSurvey = () => {
                 lines.current = appendPoints(lines.current, lastSegment, more);
                 setSegments(lines.current);
             }
-            setState(s);
+            if (latest.current === before) {
+                setState(s);
+            }
         } catch (error) {
             logger.warn('Survey refresh failed', error);
         } finally {

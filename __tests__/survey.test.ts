@@ -6,8 +6,11 @@ import {
     appendPoints,
     buildSurveyGpx,
     buildSurveyJson,
+    depthValue,
     formatClock,
+    formatDepth,
     isSurveyActive,
+    parseDepth,
     surveyButtons,
     surveyFileName,
     toLiveSurvey,
@@ -134,6 +137,42 @@ describe('survey state', () => {
         expect(formatClock(65_999)).toBe('01:05');
         expect(formatClock(3_723_000)).toBe('1:02:03');
         expect(formatClock(-5)).toBe('00:00');
+    });
+});
+
+describe('line out and water depth', () => {
+    it('reads typed numbers, with a comma or a point', () => {
+        expect(parseDepth('30', 'metric')).toBe(30);
+        expect(parseDepth(' 12,5 ', 'nautical')).toBe(12.5);
+        expect(parseDepth('0', 'metric')).toBe(0);
+        expect(parseDepth('', 'metric')).toBeNull();
+        for (const bad of ['abc', '-3', '1.2.3', '.', '5001', '1,000,5']) {
+            expect(parseDepth(bad, 'metric')).toBeUndefined();
+        }
+    });
+
+    it('uses feet with imperial units and shows back what was typed', () => {
+        const m = Math.round(parseDepth('100', 'imperial')! * 100) / 100;
+        expect(m).toBe(30.48);
+        expect(depthValue(m, 'imperial')).toBe('100');
+        expect(formatDepth(12.5, 'metric')).toBe('12.5 m');
+    });
+
+    it('reads the current values from the native state', () => {
+        const s = toLiveSurvey(JSON.stringify({ state: 'MOVING', lineOutM: 30, waterDepthM: null }));
+        expect(s.lineOutM).toBe(30);
+        expect(s.waterDepthM).toBeNull();
+    });
+
+    it('puts every change in the GPX as a waypoint', () => {
+        const s = survey();
+        s.events.push(
+            event('LINE_DEPTH_CHANGED', 15_000, { lineOutM: 30, waterDepthM: null }),
+            event('LINE_DEPTH_CHANGED', 16_000, { lineOutM: 15, waterDepthM: 42.5 }),
+        );
+        const gpx = buildSurveyGpx(s);
+        expect(gpx).toContain('<name>Line 30 m</name>');
+        expect(gpx).toContain('<name>Line 15 m · Depth 42.5 m</name>');
     });
 });
 

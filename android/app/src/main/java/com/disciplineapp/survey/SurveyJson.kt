@@ -8,6 +8,11 @@ import java.util.TimeZone
  * The survey file format (version 1). Times: `utc` = Unix ms, UTC wall clock;
  * `mono` = Android SystemClock.elapsedRealtime in ms (+ clock.monoOffsetMs
  * after a phone restart), the reliable clock for durations and ordering.
+ *
+ * Optional, in meters: `lineOutM` (line in the water) and `waterDepthM`, as
+ * typed in during the survey. They are on every point taken while they held,
+ * on LINE_DEPTH_CHANGED events, and as time spans in `lineDepth`. Missing or
+ * null = not given.
  */
 object SurveyJson {
     const val FORMAT = "water-wolf-survey"
@@ -28,6 +33,9 @@ object SurveyJson {
             if (e.positionPending) put("positionPending", true)
             if (e.text != null) put("text", e.text)
             if (e.number != null) put("number", e.number)
+            if (e.type == SurveyEventType.LINE_DEPTH_CHANGED) {
+                putNullable("lineOutM", e.lineOut).putNullable("waterDepthM", e.waterDepth)
+            }
         }
 
     fun event(j: JSONObject) = SurveyEvent(
@@ -41,6 +49,8 @@ object SurveyJson {
         positionPending = j.optBoolean("positionPending"),
         text = if (j.isNull("text")) null else j.optString("text"),
         number = if (j.has("number")) j.getInt("number") else null,
+        lineOut = j.optNumber("lineOutM"),
+        waterDepth = j.optNumber("waterDepthM"),
     )
 
     fun point(p: SurveyPoint): JSONObject = JSONObject()
@@ -49,6 +59,10 @@ object SurveyJson {
         .putNullable("accuracy", p.accuracy).putNullable("speed", p.speed).putNullable("altitude", p.altitude).putNullable("bearing", p.bearing)
         .put("gpsTime", p.gpsTime).put("segment", p.segment)
         .put("provider", p.provider ?: JSONObject.NULL)
+        .apply {
+            if (p.lineOut != null) put("lineOutM", p.lineOut)
+            if (p.waterDepth != null) put("waterDepthM", p.waterDepth)
+        }
 
     fun point(j: JSONObject) = SurveyPoint(
         utc = j.getLong("utc"),
@@ -62,6 +76,8 @@ object SurveyJson {
         gpsTime = j.optLong("gpsTime"),
         segment = j.optInt("segment"),
         provider = if (j.isNull("provider")) null else j.optString("provider"),
+        lineOut = j.optNumber("lineOutM"),
+        waterDepth = j.optNumber("waterDepthM"),
     )
 
     private fun fix(f: Fix?): Any = f?.let {
@@ -119,6 +135,13 @@ object SurveyJson {
                     .put("durationMs", p.durationMs(end)),
             )
         }
+        val lineDepth = JSONArray()
+        r.lineDepthSpans().forEach { s ->
+            lineDepth.put(
+                JSONObject().put("start", moment(s.start)).put("end", moment(s.end))
+                    .putNullable("lineOutM", s.lineOut).putNullable("waterDepthM", s.waterDepth),
+            )
+        }
         val markers = JSONArray()
         r.events.filter { it.type == SurveyEventType.MARKER_ADDED }.forEach { markers.put(event(it)) }
         return JSONObject()
@@ -148,6 +171,7 @@ object SurveyJson {
                     .put("timeZone", TimeZone.getDefault().id),
             )
             .put("pauses", pauses)
+            .put("lineDepth", lineDepth)
             .put("markers", markers)
             .put("events", JSONArray().apply { r.events.forEach { put(event(it)) } })
             .put("points", points)

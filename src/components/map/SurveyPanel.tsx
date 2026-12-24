@@ -17,7 +17,16 @@ import { SurveyHandle } from '../../hooks/useSurvey';
 import { formatDistance } from '../../utils/geo';
 import { haptics } from '../../utils/haptics';
 import { requestLocation } from '../../utils/mapNative';
-import { LiveSurvey, formatClock, surveyButtons, surveyNative } from '../../utils/survey';
+import {
+    LiveSurvey,
+    depthUnit,
+    depthValue,
+    formatClock,
+    formatDepth,
+    parseDepth,
+    surveyButtons,
+    surveyNative,
+} from '../../utils/survey';
 
 const MARKER_IDEAS = ['Rock', 'Interesting structure', 'Fish', 'Seabed change'];
 
@@ -63,6 +72,37 @@ const BigButton: React.FC<{
     );
 };
 
+/** Line out or water depth: the value now, or "Add"; tap to type a new one. */
+const ValueTile: React.FC<{ label: string; value: string | null; disabled: boolean; onPress: () => void }> = ({
+    label,
+    value,
+    disabled,
+    onPress,
+}) => {
+    const { colors } = useTheme().theme;
+    return (
+        <Pressable
+            onPress={onPress}
+            disabled={disabled}
+            accessibilityRole="button"
+            accessibilityLabel={value ? `${label} ${value}. Change` : `Add ${label.toLowerCase()}`}
+            style={({ pressed }) => [
+                styles.value,
+                { backgroundColor: colors.elevated, borderColor: colors.border, opacity: pressed ? 0.75 : 1 },
+            ]}>
+            <View style={styles.flex}>
+                <ThemedText size="tiny" color="muted" numberOfLines={1}>
+                    {label}
+                </ThemedText>
+                <ThemedText weight="bold" color={value ? undefined : 'muted'} tabular numberOfLines={1}>
+                    {value ?? 'Add'}
+                </ThemedText>
+            </View>
+            <Icon name={value ? 'Edit' : 'Plus'} size={16} tint={colors.muted} />
+        </Pressable>
+    );
+};
+
 export const SurveyPanel: React.FC<{
     survey: SurveyHandle;
     units: MapUnits;
@@ -79,6 +119,7 @@ export const SurveyPanel: React.FC<{
     const [error, setError] = useState<{ title: string; message: string; settings?: boolean } | null>(null);
     const [confirm, setConfirm] = useState<'stop' | 'discard' | null>(null);
     const [marker, setMarker] = useState<{ number: number; text: string } | null>(null);
+    const [entry, setEntry] = useState<{ kind: 'line' | 'depth'; text: string; invalid?: boolean } | null>(null);
     const [saved, setSaved] = useState<{ id: string; name: string; original: string; detail: string } | null>(null);
 
     const run = async (task: () => Promise<LiveSurvey>, failTitle: string) => {
@@ -148,6 +189,34 @@ export const SurveyPanel: React.FC<{
         if (m && text.trim()) {
             await surveyNative.labelMarker(m.number, text.trim()).catch(() => undefined);
             survey.refresh();
+        }
+    };
+
+    const editValue = (kind: 'line' | 'depth') => {
+        const now = kind === 'line' ? s.lineOutM : s.waterDepthM;
+        setEntry({ kind, text: now === null ? '' : depthValue(now, units) });
+    };
+
+    const saveValue = async () => {
+        if (!entry) {
+            return;
+        }
+        const line = entry.kind === 'line';
+        const now = line ? s.lineOutM : s.waterDepthM;
+        const meters = parseDepth(entry.text, units);
+        if (meters === undefined) {
+            haptics.warning();
+            setEntry({ ...entry, invalid: true });
+            return;
+        }
+        setEntry(null);
+        // Compared as shown, so saving without a change never adds a rounded copy.
+        if (entry.text === (now === null ? '' : depthValue(now, units))) {
+            return;
+        }
+        const save = () => (line ? surveyNative.setLineOut(meters) : surveyNative.setWaterDepth(meters));
+        if (await run(save, line ? 'Could not save the line length' : 'Could not save the water depth')) {
+            haptics.success();
         }
     };
 
@@ -305,6 +374,23 @@ export const SurveyPanel: React.FC<{
                 <BigButton icon="Stop" label="Stop" enabled={buttons.stop && !busy} tone="danger" onPress={() => setConfirm('stop')} />
             </View>
 
+            {buttons.marker && (
+                <View style={styles.values}>
+                    <ValueTile
+                        label="Line in water"
+                        value={s.lineOutM === null ? null : formatDepth(s.lineOutM, units)}
+                        disabled={busy}
+                        onPress={() => editValue('line')}
+                    />
+                    <ValueTile
+                        label="Water depth"
+                        value={s.waterDepthM === null ? null : formatDepth(s.waterDepthM, units)}
+                        disabled={busy}
+                        onPress={() => editValue('depth')}
+                    />
+                </View>
+            )}
+
             <View style={styles.footer}>
                 {buttons.marker ? (
                     <Button
@@ -343,6 +429,32 @@ export const SurveyPanel: React.FC<{
                 tone="danger"
                 actions={confirmActions(() => setConfirm(null), 'Discard', discard, true)}
             />
+            <Dialog
+                visible={!!entry}
+                onClose={() => setEntry(null)}
+                title={`${entry?.kind === 'depth' ? 'Water depth' : 'Line in water'} (${depthUnit(units)})`}
+                message="Counts from now on. Everything recorded before stays as it was. Leave empty for none."
+                actions={confirmActions(() => setEntry(null), 'Save', saveValue)}>
+                <TextField
+                    value={entry?.text ?? ''}
+                    onChangeText={text => setEntry(e => (e ? { ...e, text, invalid: false } : e))}
+                    placeholder="For example 30"
+                    keyboardType="decimal-pad"
+                    autoFocus
+                    selectTextOnFocus
+                    maxLength={7}
+                    inset={false}
+                    surface="background"
+                    returnKeyType="done"
+                    onSubmitEditing={saveValue}
+                    style={styles.field}
+                />
+                {entry?.invalid && (
+                    <ThemedText size="small" style={[styles.line, { color: colors.primaryRed }]}>
+                        {`Enter a number from 0 to ${formatDepth(5000, units)}.`}
+                    </ThemedText>
+                )}
+            </Dialog>
             <Dialog
                 visible={!!marker}
                 onClose={() => saveMarkerText(marker?.text ?? '')}
@@ -485,6 +597,22 @@ const styles = StyleSheet.create({
     bigLabel: {
         marginTop: 6,
         textAlign: 'center',
+    },
+    values: {
+        flexDirection: 'row',
+        marginTop: spacing.sm,
+        marginHorizontal: -3,
+    },
+    value: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        minHeight: 52,
+        marginHorizontal: 3,
+        paddingHorizontal: spacing.md,
+        paddingVertical: spacing.xs,
+        borderWidth: shapes.borderWidth.thin,
+        borderRadius: shapes.borderRadius.medium,
     },
     footer: {
         flexDirection: 'row',

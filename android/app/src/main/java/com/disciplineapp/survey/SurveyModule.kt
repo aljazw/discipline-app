@@ -63,6 +63,18 @@ class SurveyModule(private val ctx: ReactApplicationContext) : ReactContextBaseJ
         SurveySession.labelMarker(ctx, number, text)
     }
 
+    /** Line in the water from now on, in meters; null clears it. */
+    @ReactMethod
+    fun setLineOut(meters: Double?, promise: Promise) = respond(promise) {
+        SurveySession.setValue(ctx, SurveyValue.LINE_OUT, meters).toString()
+    }
+
+    /** Water depth from now on, in meters; null clears it. */
+    @ReactMethod
+    fun setWaterDepth(meters: Double?, promise: Promise) = respond(promise) {
+        SurveySession.setValue(ctx, SurveyValue.WATER_DEPTH, meters).toString()
+    }
+
     private fun act(promise: Promise, action: SurveyAction) = respond(promise) { SurveySession.act(ctx, action).toString() }
 
     // ---- saved surveys --------------------------------------------------------

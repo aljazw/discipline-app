@@ -70,7 +70,14 @@ object SurveySession {
                 finish(context, rec)
             } catch (e: Exception) {
                 // Not saved: keep the survey running so nothing is lost, and say so.
-                synchronized(lock) { record = SurveyJson.working(before) }
+                synchronized(lock) {
+                    // The working state leaves out what the points file holds, so carry that over.
+                    record = SurveyJson.working(before).apply {
+                        pointCount = rec.pointCount
+                        distance = rec.distance
+                        lastPoint = rec.lastPoint
+                    }
+                }
                 TrackService.surveyChanged(context)
                 throw IllegalStateException("The survey could not be saved: ${e.message}", e)
             }
@@ -84,10 +91,20 @@ object SurveySession {
         restore(context)
         synchronized(lock) {
             val rec = record ?: return false
-            if (!rec.labelMarker(number, text)) return false
+            if (!rec.state.active || !rec.labelMarker(number, text)) return false
             persist(context, rec)
             return true
         }
+    }
+
+    /** Sets (null clears) the line out or water depth from now on; returns the new state. */
+    fun setValue(context: Context, value: SurveyValue, meters: Double?): JSONObject {
+        restore(context)
+        synchronized(lock) {
+            val rec = record ?: throw IllegalStateException("No survey is running.")
+            if (rec.setValue(value, meters?.let { round(it, 2) }, now())) persist(context, rec)
+        }
+        return state(context)
     }
 
     // ---- from TrackService ----------------------------------------------------
@@ -131,6 +148,8 @@ object SurveySession {
 
     fun onGpsDisabled(context: Context) = synchronized(lock) {
         val rec = record ?: return
+        // While a stopped survey is being saved, its last working state must stay as it is.
+        if (!rec.state.active) return
         rec.signalLost(now(), "GPS turned off")
         persist(context, rec)
     }
@@ -160,6 +179,7 @@ object SurveySession {
                 .put("activeMovementMs", rec.activeMovementMs(at.mono))
                 .put("pausedMs", rec.pausedMs(at.mono))
                 .put("pointCount", rec.pointCount).put("markerCount", rec.markerCount).put("distance", rec.distance)
+                .put("lineOutM", rec.lineOut ?: JSONObject.NULL).put("waterDepthM", rec.waterDepth ?: JSONObject.NULL)
                 .put("gps", gps)
                 .put("accuracy", fix?.accuracy ?: JSONObject.NULL)
                 .put("fixAgeMs", fixAge ?: JSONObject.NULL)
@@ -216,18 +236,20 @@ object SurveySession {
             }
             // Points and distance come back from the points file.
             var last: SurveyPoint? = null
+            /** The last point the distance counts from, as in [SurveyRecord.onFix]. */
+            var anchor: SurveyPoint? = null
             runCatching {
                 pointsFile(context).takeIf { it.exists() }?.forEachLine { line ->
                     val p = runCatching { SurveyJson.point(JSONObject(line)) }.getOrNull() ?: return@forEachLine
-                    val prev = last
-                    if (prev != null && prev.segment == p.segment && (p.accuracy ?: 0.0) <= SurveyRecord.DISTANCE_MAX_ACCURACY) {
-                        rec.distance += SurveyRecord.metersBetween(prev.lat, prev.lon, p.lat, p.lon)
-                    }
+                    val prev = anchor?.takeIf { it.segment == p.segment }
+                    val accurate = (p.accuracy ?: 0.0) <= SurveyRecord.DISTANCE_MAX_ACCURACY
+                    if (prev != null && accurate) rec.distance += SurveyRecord.metersBetween(prev.lat, prev.lon, p.lat, p.lon)
+                    if (prev == null || accurate) anchor = p
                     rec.pointCount++
                     last = p
                 }
             }
-            rec.lastPoint = last?.takeIf { it.segment == rec.segment }
+            rec.lastPoint = anchor?.takeIf { it.segment == rec.segment }
             val boot = bootCount(context)
             if (boot != -1 && rec.bootCount != -1 && boot != rec.bootCount) {
                 val lastSeen = listOfNotNull(

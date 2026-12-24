@@ -31,7 +31,8 @@ VERSION="0.$(node -p 'require("./version.json").release')"
 # The version bump is always committed, so every APK's number is in git too.
 echo "==> Commit"
 git add -A
-git commit -m "$VERSION: ${1:-Release}" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+git commit -m "$VERSION: ${1:-Release}" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>${CLAUDE_SESSION:+
+Claude-Session: $CLAUDE_SESSION}"
 
 echo "==> Build release APK"
 (cd android && ./gradlew assembleRelease)
