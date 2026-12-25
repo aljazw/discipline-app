@@ -23,7 +23,8 @@ const SYMBOLS: Record<MapMark['kind'], string> = {
     camp: 'Campground',
 };
 
-export const buildGpx = (data: { marks?: MapMark[]; routes?: MapRoute[]; tracks?: Track[] }): string => {
+/** `waypointsXml` and `tracksXml` are finished lines from elsewhere (surveys), put where GPX wants them. */
+export const buildGpx = (data: { marks?: MapMark[]; routes?: MapRoute[]; tracks?: Track[]; waypointsXml?: string[]; tracksXml?: string[] }): string => {
     const out: string[] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         `<gpx version="1.1" creator="${escape(APP_NAME)}" xmlns="http://www.topografix.com/GPX/1/1">`,
@@ -38,6 +39,9 @@ export const buildGpx = (data: { marks?: MapMark[]; routes?: MapRoute[]; tracks?
         out.push(`    <sym>${SYMBOLS[m.kind]}</sym>`);
         out.push('  </wpt>');
     }
+    for (const l of data.waypointsXml ?? []) {
+        out.push(l);
+    }
     for (const r of data.routes ?? []) {
         out.push('  <rte>', `    <name>${escape(r.name)}</name>`);
         r.points.forEach(([lon, lat]) => out.push(`    <rtept lat="${n(lat)}" lon="${n(lon)}"/>`));
@@ -51,6 +55,9 @@ export const buildGpx = (data: { marks?: MapMark[]; routes?: MapRoute[]; tracks?
             out.push(`      <trkpt lat="${n(lat)}" lon="${n(lon)}">${ele}${at}</trkpt>`);
         }
         out.push('    </trkseg>', '  </trk>');
+    }
+    for (const l of data.tracksXml ?? []) {
+        out.push(l);
     }
     out.push('</gpx>', '');
     return out.join('\n');

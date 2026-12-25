@@ -10,6 +10,7 @@ export interface DialogAction {
     label: string;
     onPress: () => void | Promise<unknown>;
     variant?: ButtonVariant;
+    disabled?: boolean;
 }
 
 interface DialogProps {
@@ -62,6 +63,7 @@ const Dialog: React.FC<DialogProps> = ({
                         label={action.label}
                         onPress={action.onPress}
                         variant={action.variant ?? (index === buttons.length - 1 ? 'primary' : 'secondary')}
+                        disabled={action.disabled}
                         compact
                         style={[styles.action, index > 0 && styles.actionGap]}
                     />

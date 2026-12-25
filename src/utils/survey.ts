@@ -313,20 +313,8 @@ const WAYPOINTS: Partial<Record<SurveyEventType, (e: SurveyEvent) => string>> = 
     LINE_DEPTH_CHANGED: LINE_DEPTH_LABEL,
 };
 
-/**
- * GPX 1.1: the track with one segment per moving stretch (pauses are the gaps
- * between segments), plus waypoints for the start, stop,
- * markers and changes of line out or water depth.
- */
-export const buildSurveyGpx = (survey: Survey): string => {
-    const out: string[] = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        `<gpx version="1.1" creator="${escapeXml(APP_NAME)}" xmlns="http://www.topografix.com/GPX/1/1">`,
-        '  <metadata>',
-        `    <name>${escapeXml(survey.name)}</name>`,
-        `    <time>${new Date(survey.startedAt).toISOString()}</time>`,
-        '  </metadata>',
-    ];
+const surveyWaypoints = (survey: Survey): string[] => {
+    const out: string[] = [];
     for (const e of survey.events) {
         const label = WAYPOINTS[e.type];
         if (!label || e.lat == null || e.lon == null) {
@@ -338,7 +326,11 @@ export const buildSurveyGpx = (survey: Survey): string => {
         out.push(`    <type>${e.type}</type>`);
         out.push('  </wpt>');
     }
-    out.push('  <trk>', `    <name>${escapeXml(survey.name)}</name>`);
+    return out;
+};
+
+const surveyTrack = (survey: Survey): string[] => {
+    const out = ['  <trk>', `    <name>${escapeXml(survey.name)}</name>`];
     let segment: number | null = null;
     for (const p of survey.points) {
         if (p.segment !== segment) {
@@ -356,8 +348,30 @@ export const buildSurveyGpx = (survey: Survey): string => {
     if (segment !== null) {
         out.push('    </trkseg>');
     }
-    out.push('  </trk>', '</gpx>', '');
-    return out.join('\n');
+    out.push('  </trk>');
+    return out;
+};
+
+/** The survey as lines for a GPX file that holds other things too. */
+export const surveyGpxParts = (survey: Survey) => ({ waypoints: surveyWaypoints(survey), track: surveyTrack(survey) });
+
+/**
+ * GPX 1.1: the track with one segment per moving stretch (pauses are the gaps
+ * between segments), plus waypoints for the start, stop,
+ * markers and changes of line out or water depth.
+ */
+export const buildSurveyGpx = (survey: Survey): string => {
+    const out: string[] = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        `<gpx version="1.1" creator="${escapeXml(APP_NAME)}" xmlns="http://www.topografix.com/GPX/1/1">`,
+        '  <metadata>',
+        `    <name>${escapeXml(survey.name)}</name>`,
+        `    <time>${new Date(survey.startedAt).toISOString()}</time>`,
+        '  </metadata>',
+    ];
+    out.push(...surveyWaypoints(survey));
+    // Not spread: a long survey has more points than a call takes arguments.
+    return [...out, ...surveyTrack(survey), '</gpx>', ''].join('\n');
 };
 
 export const buildSurveyJson = (survey: Survey) => JSON.stringify(survey, null, 1);

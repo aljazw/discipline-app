@@ -39,6 +39,30 @@ object TrackStore {
         writeAtomic(indexFile(context), kept.toString())
     }
 
+    /** Every saved track's file. */
+    fun files(context: Context): List<File> =
+        dir(context).listFiles()?.filter { it.isFile && it.extension == "json" && it.name != "index.json" }?.sortedBy { it.name } ?: emptyList()
+
+    /** Adds tracks from a backup or file; one already here stays as it is. Returns how many were added. */
+    @Synchronized
+    fun addAll(context: Context, items: Sequence<JSONObject>): Int {
+        val index = list(context)
+        var added = 0
+        try {
+            for (item in items) {
+                val target = file(context, item.getString("id"))
+                if (target.exists()) continue
+                writeAtomic(target, item.toString())
+                index.put(summary(item))
+                added++
+            }
+        } finally {
+            // Also when one fails halfway: those already written must be in the list.
+            if (added > 0) writeAtomic(indexFile(context), index.toString())
+        }
+        return added
+    }
+
     @Synchronized
     fun delete(context: Context, id: String): Boolean {
         file(context, id).delete()

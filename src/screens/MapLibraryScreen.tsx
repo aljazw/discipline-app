@@ -4,6 +4,7 @@ import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navig
 import BackButton from '../components/BackButton';
 import BaseScreen from '../components/BaseScreen';
 import Button from '../components/Button';
+import ChecklistDialog from '../components/ChecklistDialog';
 import Dialog, { confirmActions } from '../components/Dialog';
 import EmptyState from '../components/EmptyState';
 import IconButton from '../components/IconButton';
@@ -15,7 +16,6 @@ import { MARK_STYLE } from '../components/map/mapUi';
 import { useTheme } from '../context/ThemeContext';
 import { gutter, shapes, spacing } from '../theme';
 import {
-    LngLat,
     MapLibraryTab,
     MapMark,
     MapPrefs,
@@ -27,8 +27,6 @@ import {
 } from '../types/types';
 import {
     DEFAULT_MAP_PREFS,
-    addMarks,
-    addRoutes,
     deleteMark,
     deleteRoute,
     getMapPrefs,
@@ -40,8 +38,9 @@ import { MapFile, formatBytes, mapNative } from '../utils/mapNative';
 import { formatCoords, formatDistance, formatDuration, pathLength } from '../utils/geo';
 import { buildGpx, gpxFileName } from '../utils/gpx';
 import { fileBaseId } from '../utils/mapStyle';
-import { newId, shortDate } from '../utils/dates';
-import { SurveySummary, buildSurveyGpx, buildSurveyJson, formatClock, surveyFileName, surveyNative } from '../utils/survey';
+import { describeImport, importPlaceFiles } from '../utils/importPlaces';
+import { shortDate } from '../utils/dates';
+import { SurveySummary, buildSurveyGpx, buildSurveyJson, formatClock, surveyFileName, surveyGpxParts, surveyNative } from '../utils/survey';
 import { logger } from '../utils/logger';
 
 interface Row {
@@ -64,21 +63,8 @@ const TABS: { value: MapLibraryTab; label: string }[] = [
     { value: 'maps', label: 'Maps' },
 ];
 
-/** Turns an imported line into a saved track, with distance and times worked out. */
-const toTrack = (name: string, pts: [number, number, number, number][]): Track => {
-    const times = pts.map(p => p[3]).filter(t => t > 0);
-    const startedAt = times[0] ?? Date.now();
-    return {
-        id: newId('t').replace(/[^A-Za-z0-9_-]/g, ''),
-        name,
-        startedAt,
-        endedAt: times[times.length - 1] ?? startedAt,
-        distance: pathLength(pts.map(p => [p[1], p[0]] as LngLat)),
-        movingMs: 0,
-        maxSpeed: 0,
-        points: pts.map(([lat, lon, alt, t]) => [lat, lon, alt, t, 0]),
-    };
-};
+type GpxPart = 'marks' | 'routes' | 'tracks' | 'surveys';
+const GPX_LABEL: Record<GpxPart, string> = { marks: 'Places', routes: 'Routes', tracks: 'Tracks', surveys: 'Surveys' };
 
 /** Everything saved for the map: places, routes, recorded tracks and offline map files. */
 const MapLibraryScreen: React.FC = () => {
@@ -98,6 +84,9 @@ const MapLibraryScreen: React.FC = () => {
     const [confirm, setConfirm] = useState<{ title: string; message: string; run: () => Promise<unknown> } | null>(null);
     const [notice, setNotice] = useState<{ title: string; message: string } | null>(null);
     const [busy, setBusy] = useState(false);
+    const [exporting, setExporting] = useState(false);
+    /** While several files are imported. */
+    const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 
     const load = useCallback(async () => {
         try {
@@ -139,45 +128,58 @@ const MapLibraryScreen: React.FC = () => {
     const importPlaces = async () => {
         setBusy(true);
         try {
-            const data = await mapNative.pickPlaces();
-            if (!data) {
+            const picked = await mapNative.pickPlaces();
+            if (!picked) {
                 return;
             }
-            const now = Date.now();
-            const newMarks: MapMark[] = data.marks.map((m, i) => ({
-                id: newId('mark'),
-                name: m.name || 'Mark',
-                kind: 'spot',
-                lat: m.lat,
-                lon: m.lon,
-                note: m.note ?? '',
-                createdAt: now + i,
-            }));
-            const newRoutes: MapRoute[] = data.routes.map((r, i) => ({
-                id: newId('route'),
-                name: r.name || 'Route',
-                points: r.points.map(([lat, lon]) => [lon, lat] as LngLat),
-                createdAt: now + i,
-            }));
-            if (newMarks.length) {
-                await addMarks(newMarks);
+            const totals = await importPlaceFiles(picked, (done, total) => setProgress(total > 1 ? { done, total } : null));
+            setNotice(describeImport(totals));
+            const first = (['marks', 'routes', 'tracks', 'surveys'] as const).find(k => totals[k] > 0);
+            if (first) {
+                setTab(first);
             }
-            if (newRoutes.length) {
-                await addRoutes(newRoutes);
-            }
-            for (const t of data.tracks) {
-                await mapNative.saveTrack(toTrack(t.name || data.fileName, t.points));
-            }
-            const parts = [
-                newMarks.length && `${newMarks.length} place${newMarks.length === 1 ? '' : 's'}`,
-                newRoutes.length && `${newRoutes.length} route${newRoutes.length === 1 ? '' : 's'}`,
-                data.tracks.length && `${data.tracks.length} track${data.tracks.length === 1 ? '' : 's'}`,
-            ].filter(Boolean);
-            setNotice({ title: 'Imported', message: `${parts.join(', ')} from ${data.fileName}.` });
-            setTab(newMarks.length ? 'marks' : newRoutes.length ? 'routes' : 'tracks');
-            load();
         } catch (e: any) {
-            setNotice({ title: 'Could not import', message: e?.message ?? 'That file could not be read.' });
+            setNotice({ title: 'Could not import', message: e?.message ?? 'Those files could not be read.' });
+        } finally {
+            setProgress(null);
+            setBusy(false);
+            load();
+        }
+    };
+
+    /** Everything picked as one GPX file, for other apps. */
+    const exportPicked = async (keys: GpxPart[]) => {
+        setExporting(false);
+        setBusy(true);
+        try {
+            const full: Track[] = [];
+            for (const t of keys.includes('tracks') ? tracks : []) {
+                const track = await mapNative.getTrack(t.id);
+                if (!track) {
+                    throw new Error(`The track “${t.name}” could not be read.`);
+                }
+                full.push(track);
+            }
+            const waypointsXml: string[] = [];
+            const tracksXml: string[] = [];
+            for (const sv of keys.includes('surveys') ? surveys : []) {
+                const survey = await surveyNative.get(sv.id);
+                if (!survey) {
+                    throw new Error(`The survey “${sv.name}” could not be read.`);
+                }
+                const parts = surveyGpxParts(survey);
+                parts.waypoints.forEach(l => waypointsXml.push(l));
+                parts.track.forEach(l => tracksXml.push(l));
+            }
+            await exportGpx(keys.length === 1 ? GPX_LABEL[keys[0]] : 'My map', {
+                marks: keys.includes('marks') ? marks : [],
+                routes: keys.includes('routes') ? routes : [],
+                tracks: full,
+                waypointsXml,
+                tracksXml,
+            });
+        } catch (e: any) {
+            setNotice({ title: 'Could not export', message: e?.message ?? 'The file could not be saved.' });
         } finally {
             setBusy(false);
         }
@@ -302,9 +304,9 @@ const MapLibraryScreen: React.FC = () => {
               }));
 
     const empty = {
-        marks: { icon: 'Pin' as IconName, title: 'No places yet', text: 'Hold your finger on the map to drop a pin, then save it. Or import a GPX, KML or GeoJSON file.' },
+        marks: { icon: 'Pin' as IconName, title: 'No places yet', text: 'Hold your finger on the map to drop a pin, then save it. Or import files from other apps: GPX, KML, KMZ, TCX or GeoJSON, as many at once as you like.' },
         routes: { icon: 'Route' as IconName, title: 'No routes yet', text: 'Tap Plan route on the map and tap the points to pass, in order.' },
-        tracks: { icon: 'Activity' as IconName, title: 'No tracks yet', text: 'Tap Record on the map. It keeps recording with the screen off.' },
+        tracks: { icon: 'Activity' as IconName, title: 'No tracks yet', text: 'Tap Record on the map. It keeps recording with the screen off. Or import tracks from other apps, many files at once.' },
         surveys: { icon: 'Video' as IconName, title: 'No surveys yet', text: 'Tap Survey on the map to record a Water Wolf camera survey with its GPS track.' },
         maps: { icon: 'Layers' as IconName, title: 'No offline maps', text: 'Add an MBTiles or PMTiles file, such as a sea chart, to use the map without internet.' },
     }[tab];
@@ -364,6 +366,11 @@ const MapLibraryScreen: React.FC = () => {
             </ThemedText>
         ) : null;
 
+    const counts: Record<GpxPart, number> = { marks: marks.length, routes: routes.length, tracks: tracks.length, surveys: surveys.length };
+    const gpxItems = (Object.keys(GPX_LABEL) as GpxPart[])
+        .filter(k => counts[k] > 0)
+        .map(k => ({ key: k, label: GPX_LABEL[k], detail: `${counts[k]}` }));
+
     return (
         <BaseScreen
             title="Saved"
@@ -371,25 +378,30 @@ const MapLibraryScreen: React.FC = () => {
             headerLeft={<BackButton />}
             headerRight={
                 <View style={styles.headerButtons}>
-                    <IconButton icon="Upload" variant="outline" accessibilityLabel="Import GPX, KML or GeoJSON" onPress={importPlaces} />
-                    {(marks.length > 0 || routes.length > 0) && (
+                    <IconButton icon="Upload" variant="outline" accessibilityLabel="Import files from other apps" onPress={() => !busy && importPlaces()} />
+                    {gpxItems.length > 0 && (
                         <IconButton
                             icon="Download"
                             variant="outline"
-                            accessibilityLabel="Export places and routes as GPX"
-                            onPress={() => exportGpx('Places and routes', { marks, routes })}
+                            accessibilityLabel="Export as GPX"
+                            onPress={() => !busy && setExporting(true)}
                             style={styles.headerGap}
                         />
                     )}
                 </View>
             }>
             <Segmented options={TABS} value={tab} onChange={setTab} style={styles.tabs} />
+            {progress && (
+                <ThemedText size="small" color="muted" align="center" tabular style={styles.progress}>
+                    Importing file {progress.done + 1} of {progress.total}…
+                </ThemedText>
+            )}
             {loaded && rows.length === 0 ? (
                 <View>
                     <EmptyState icon={empty.icon} title={empty.title} text={empty.text}>
-                        {tab === 'marks' || tab === 'tracks' ? (
+                        {tab !== 'maps' ? (
                             <Button
-                                label="Import a file"
+                                label="Import files"
                                 icon="Upload"
                                 iconLeading
                                 variant="secondary"
@@ -449,6 +461,17 @@ const MapLibraryScreen: React.FC = () => {
                         : undefined
                 }
             />
+            <ChecklistDialog
+                visible={exporting}
+                onClose={() => setExporting(false)}
+                icon="Download"
+                title="Export as GPX"
+                message="One file that other map and sports apps can open. For a backup of the app, use Export data in Settings."
+                items={gpxItems}
+                initial={tab === 'maps' || counts[tab] === 0 ? undefined : [tab]}
+                confirmLabel="Export"
+                onConfirm={exportPicked}
+            />
             <Dialog visible={!!notice} onClose={() => setNotice(null)} title={notice?.title ?? ''} message={notice?.message} />
         </BaseScreen>
     );
@@ -464,6 +487,9 @@ const styles = StyleSheet.create({
     tabs: {
         marginHorizontal: gutter,
         marginTop: spacing.xs,
+        marginBottom: spacing.md,
+    },
+    progress: {
         marginBottom: spacing.md,
     },
     list: {

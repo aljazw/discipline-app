@@ -45,6 +45,12 @@ const toRoute = (v: any): MapRoute | null => {
     };
 };
 
+const mergeById = <T extends { id: string }>(list: T[], incoming: unknown[], toItem: (v: any) => T | null): T[] => {
+    const ids = new Set(list.map(x => x.id));
+    const added = incoming.map(toItem).filter((x): x is T => x !== null && !ids.has(x.id));
+    return [...list, ...added];
+};
+
 export const getMarks = (): Promise<MapMark[]> => readList(KEYS.mapMarks, toMark);
 
 export const saveMark = (mark: MapMark): Promise<boolean> => updateList(KEYS.mapMarks, toMark, list => upsertById(list, mark));
@@ -52,6 +58,13 @@ export const saveMark = (mark: MapMark): Promise<boolean> => updateList(KEYS.map
 /** Adds many at once, e.g. from an imported GPX file. */
 export const addMarks = (marks: MapMark[]): Promise<boolean> =>
     updateList(KEYS.mapMarks, toMark, list => [...list, ...marks]);
+
+/** Adds places from a backup; those already on the phone (same id) stay as they are. */
+export const mergeMarks = (incoming: unknown[]): Promise<boolean> =>
+    updateList(KEYS.mapMarks, toMark, list => mergeById(list, incoming, toMark));
+
+export const mergeRoutes = (incoming: unknown[]): Promise<boolean> =>
+    updateList(KEYS.mapRoutes, toRoute, list => mergeById(list, incoming, toRoute));
 
 export const deleteMark = (id: string): Promise<boolean> => updateList(KEYS.mapMarks, toMark, list => withoutId(list, id));
 

@@ -11,6 +11,7 @@ import Badge from '../components/Badge';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import Dialog, { confirmActions } from '../components/Dialog';
+import ChecklistDialog, { ChecklistItem } from '../components/ChecklistDialog';
 import PassphrasePopup from '../components/PassphrasePopup';
 import NotesPasswordDialog from '../components/NotesPasswordDialog';
 import ErrorPopup from '../components/ErrorPopup';
@@ -38,16 +39,22 @@ import { testWatchdogWarning } from '../utils/watchdog';
 import { haptics } from '../utils/haptics';
 import { ERRORS, PASSPHRASE_PROTECTION, UNINSTALL_PREVENTION } from '../constants/strings';
 import {
+    ALL_PARTS,
     Backup,
+    EXPORT_PARTS,
+    ExportPart,
     backupFileName,
     createBackup,
     describeBackup,
+    describeImportEffect,
     getSleepSchedule,
     getVacation,
     importBackup,
     parseBackup,
 } from '../storage';
-import { openBackupFile, saveBackupFile } from '../utils/backupFile';
+import { discardBackupFile, importBackupMaps, openBackupFile, saveBackupFile } from '../utils/backupFile';
+import { mapNative } from '../utils/mapNative';
+import { surveyNative } from '../utils/survey';
 import { migrateRoutine } from '../utils/planService';
 import { isAccentName } from '../theme/accents';
 import { RootStackNavigation, SleepSchedule, Vacation } from '../types/types';
@@ -60,7 +67,8 @@ import { rescheduleWakeAlarm } from '../utils/wakeAlarm';
  * with two dialogs stacked or a dialog stuck open.
  */
 type Dialog =
-    | { kind: 'confirm'; title: string; text: string; onConfirm: () => void | Promise<void> }
+    | { kind: 'confirm'; title: string; text: string; onConfirm: () => void | Promise<void>; onCancel?: () => void }
+    | { kind: 'export'; items: ChecklistItem<ExportPart>[] }
     | { kind: 'passphrase'; onConfirm: () => void | Promise<void> }
     | { kind: 'upstream' }
     | { kind: 'dnsWizard' }
@@ -113,6 +121,12 @@ const SettingsScreen: React.FC = () => {
     };
 
     const close = () => setDialog(null);
+    const cancelConfirm = () => {
+        if (dialog?.kind === 'confirm') {
+            dialog.onCancel?.();
+        }
+        close();
+    };
 
     /** Runs `action` right away, or after the passphrase when passphrase protection is on. */
     const guarded = (action: () => void | Promise<void>) => {
@@ -156,11 +170,55 @@ const SettingsScreen: React.FC = () => {
 
     // ---- Backup ------------------------------------------------------------
 
-    const exportData = async () => {
+    /** Asks what to export, listing only what there is something of. */
+    const openExport = async () => {
         try {
-            const backup = await createBackup();
-            if (await saveBackupFile(backupFileName(), JSON.stringify(backup, null, 2))) {
-                setDialog({ kind: 'info', title: 'Backup saved', text: describeBackup(backup) });
+            const { data } = await createBackup();
+            const [tracks, surveys] = await Promise.all([mapNative.listTracks(), surveyNative.available ? surveyNative.list() : []]);
+            const size = (...keys: string[]) => keys.reduce((n, k) => n + (Array.isArray(data[k]) ? (data[k] as unknown[]).length : 0), 0);
+            const counts: Record<ExportPart, number | null> = {
+                places: size('mapMarks', 'mapRoutes'),
+                tracks: tracks.length,
+                surveys: surveys.length,
+                plan: size('habits', 'todos', 'days'),
+                workouts: size('workouts', 'workoutRecords'),
+                apnea: size('apneaTables', 'apneaRecords'),
+                notes: size('notes'),
+                blocks: null,
+                look: null,
+            };
+            setDialog({
+                kind: 'export',
+                items: ALL_PARTS.filter(p => counts[p] !== 0).map(p => ({
+                    key: p,
+                    label: EXPORT_PARTS[p].label,
+                    detail: counts[p] === null || p === 'plan' ? undefined : `${counts[p]}`,
+                })),
+            });
+        } catch (error) {
+            setDialog({ kind: 'error', title: 'Couldn’t read your data', text: errorText(error) });
+        }
+    };
+
+    const exportData = async (picked: ExportPart[], offered: number) => {
+        close();
+        // Everything offered is everything there is: a full backup.
+        const parts = picked.length === offered ? ALL_PARTS : picked;
+        try {
+            const backup = await createBackup(new Date(), parts);
+            const saved = await saveBackupFile(backupFileName(new Date(), parts), JSON.stringify(backup, null, 2), {
+                tracks: parts.includes('tracks'),
+                surveys: parts.includes('surveys'),
+            });
+            if (saved) {
+                const left = saved.unreadable
+                    ? `\n\n${saved.unreadable} damaged track or survey file${saved.unreadable === 1 ? ' was' : 's were'} left out.`
+                    : '';
+                setDialog({
+                    kind: 'info',
+                    title: parts === ALL_PARTS ? 'Backup saved' : 'Export saved',
+                    text: `${describeBackup(backup, saved)}${left}`,
+                });
             }
         } catch (error) {
             setDialog({ kind: 'error', title: 'Couldn’t save the backup', text: errorText(error) });
@@ -168,35 +226,53 @@ const SettingsScreen: React.FC = () => {
     };
 
     const pickImport = async () => {
-        let text: string | null;
+        let file: Awaited<ReturnType<typeof openBackupFile>>;
         try {
-            text = await openBackupFile();
+            file = await openBackupFile();
         } catch (error) {
             setDialog({ kind: 'error', title: 'Couldn’t open the file', text: errorText(error) });
             return;
         }
-        if (!text) {
+        if (!file) {
             return;
         }
-        const parsed = parseBackup(text);
+        const { tracks, surveys } = file;
+        const parsed = parseBackup(file.text);
         if ('error' in parsed) {
+            discardBackupFile();
             setDialog({ kind: 'error', title: 'Can’t import this file', text: parsed.error });
             return;
         }
         setDialog({
             kind: 'confirm',
             title: 'Import this backup?',
-            text: `${describeBackup(
-                parsed.backup,
-            )}\n\nYour routine, day plans, workouts, apnea data, notes and appearance on this phone are replaced by the backup. Protected notes open with the notes password they had when exported. Blocked sites and apps are only added: nothing on your block list is removed.`,
-            onConfirm: () => applyImport(parsed.backup),
+            text: `${describeBackup(parsed.backup, { tracks, surveys })}\n\n${describeImportEffect(parsed.backup)}`,
+            onConfirm: () => applyImport(parsed.backup, tracks + surveys > 0),
+            onCancel: discardBackupFile,
         });
     };
 
-    const applyImport = async (backup: Backup) => {
+    const applyImport = async (backup: Backup, withMaps: boolean) => {
         close();
         try {
             const result = await importBackup(backup);
+            let maps = { tracks: 0, surveys: 0 };
+            if (withMaps) {
+                try {
+                    const added = await importBackupMaps();
+                    maps = added;
+                    if (added.kept) {
+                        result.skipped.push(`Tracks and surveys already on this phone, kept as they are: ${added.kept}`);
+                    }
+                    if (added.unreadable) {
+                        result.ok = false;
+                        result.skipped.push(`Damaged tracks and surveys left out: ${added.unreadable}`);
+                    }
+                } catch (error) {
+                    result.ok = false;
+                    result.skipped.push(`Tracks and surveys: ${errorText(error)}`);
+                }
+            }
             // The notes key may have been replaced: ask for the (backup's) password again.
             lockNotes();
             await migrateRoutine();
@@ -216,7 +292,7 @@ const SettingsScreen: React.FC = () => {
             setDialog({
                 kind: result.ok ? 'info' : 'error',
                 title: result.ok ? 'Backup imported' : 'Some data couldn’t be imported',
-                text: `${describeBackup(backup)}${notes}`,
+                text: `${describeBackup(backup, maps)}${notes}`,
             });
         } catch (error) {
             setDialog({ kind: 'error', title: 'Import failed', text: errorText(error) });
@@ -479,8 +555,8 @@ const SettingsScreen: React.FC = () => {
                     <ListRow
                         icon="Download"
                         title="Export data"
-                        description="Everything, as one file to move to a new phone. Protected notes stay encrypted"
-                        onPress={exportData}
+                        description="Everything as one file for a new phone, or only what you pick. Offline map files aren’t included"
+                        onPress={openExport}
                     />
                     <ListRow
                         icon="Upload"
@@ -507,12 +583,22 @@ const SettingsScreen: React.FC = () => {
 
             <Dialog
                 visible={dialog?.kind === 'confirm'}
-                onClose={close}
+                onClose={cancelConfirm}
                 title={dialog?.kind === 'confirm' ? dialog.title : ''}
                 message={dialog?.kind === 'confirm' ? dialog.text : ''}
-                actions={confirmActions(close, 'Confirm', () =>
+                actions={confirmActions(cancelConfirm, 'Confirm', () =>
                     dialog?.kind === 'confirm' ? dialog.onConfirm() : undefined,
                 )}
+            />
+
+            <ChecklistDialog
+                visible={dialog?.kind === 'export'}
+                onClose={close}
+                icon="Download"
+                title="What to export"
+                items={dialog?.kind === 'export' ? dialog.items : []}
+                confirmLabel="Export"
+                onConfirm={keys => exportData(keys, dialog?.kind === 'export' ? dialog.items.length : 0)}
             />
 
             <PassphrasePopup

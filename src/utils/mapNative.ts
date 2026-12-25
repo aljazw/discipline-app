@@ -28,13 +28,21 @@ export interface MapFile {
     attribution?: string;
 }
 
-/** Places read from a GPX, KML or GeoJSON file. */
+/** A place file the user picked; read it with readPlaces. */
+export interface PickedFile {
+    uri: string;
+    name: string;
+}
+
+/** Places read from one GPX, KML, KMZ, TCX, GeoJSON, zip or survey file. */
 export interface ImportedPlaces {
-    fileName: string;
     marks: { name: string; lat: number; lon: number; note: string }[];
     routes: { name: string; points: [number, number][] }[];
     /** Points are [lat, lon, alt, time]. */
     tracks: { name: string; points: [number, number, number, number][] }[];
+    /** Surveys it held: saved now, and already on the phone. */
+    surveys: number;
+    surveysKept: number;
 }
 
 export type RecordingStatus = 'idle' | 'recording' | 'paused';
@@ -108,8 +116,11 @@ export const mapNative = {
 
     renameMap: (id: string, name: string): Promise<boolean> => MapNative.renameMap(id, name),
 
-    /** Picks a GPX / KML / GeoJSON file; null when cancelled. */
-    pickPlaces: async (): Promise<ImportedPlaces | null> => json<ImportedPlaces | null>(await MapNative.pickPlaces(), null),
+    /** Picks one or more place files; null when cancelled. */
+    pickPlaces: async (): Promise<PickedFile[] | null> => json<PickedFile[] | null>(await MapNative.pickPlaces(), null),
+
+    /** Reads one picked file. Rejects with a readable message. */
+    readPlaces: async (file: PickedFile): Promise<ImportedPlaces> => JSON.parse(await MapNative.readPlaces(file.uri, file.name)),
 
     /** Lets the user save a file; false when cancelled. */
     saveFile: (fileName: string, mimeType: string, content: string): Promise<boolean> =>

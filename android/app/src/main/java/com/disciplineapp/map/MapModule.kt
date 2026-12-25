@@ -16,6 +16,7 @@ import android.provider.OpenableColumns
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import com.disciplineapp.appName
+import com.disciplineapp.survey.SurveyStore
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -23,6 +24,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -140,13 +142,35 @@ class MapModule(private val ctx: ReactApplicationContext) :
 
     // ---- places files (GPX / KML / GeoJSON) ------------------------------------
 
-    /** Picks a GPX, KML or GeoJSON file; resolves {fileName, marks, routes, tracks}, or null if cancelled. */
+    /** Picks one or more place files; resolves [{uri, name}] for [readPlaces], or null if cancelled. */
     @ReactMethod
     fun pickPlaces(promise: Promise) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         launch(intent, REQUEST_PLACES, promise, null)
+    }
+
+    /**
+     * Reads one picked file: resolves {marks, routes, tracks, surveys, surveysKept}. Surveys (this app's
+     * own JSON export) are saved right here, since they are whole files already.
+     */
+    @ReactMethod
+    fun readPlaces(uri: String, name: String, promise: Promise) = io.execute {
+        try {
+            val bytes = ctx.contentResolver.openInputStream(Uri.parse(uri))?.use { GeoImport.readLimited(it) }
+                ?: throw IllegalStateException("Could not open that file.")
+            val parsed = GeoImport.parseFile(bytes, name)
+            val surveys = parsed.remove("surveys") as JSONArray
+            val list = (0 until surveys.length()).map { surveys.getJSONObject(it) }
+            val added = SurveyStore.addAll(ctx, list.asSequence())
+            promise.resolve(parsed.put("surveys", added).put("surveysKept", list.size - added).toString())
+        } catch (e: Exception) {
+            promise.reject("places_failed", e.message ?: "Could not read that file.", e)
+        } catch (e: OutOfMemoryError) {
+            promise.reject("places_failed", "That file is too large for this phone's memory.", e)
+        }
     }
 
     /** Saves text to a file the user picks, e.g. an exported GPX. Resolves false if cancelled. */
@@ -183,6 +207,18 @@ class MapModule(private val ctx: ReactApplicationContext) :
         val content = pendingContent
         pending = null
         pendingContent = null
+        if (requestCode == REQUEST_PLACES) {
+            // Several files come as clip data, a single one often only as the intent's own uri.
+            val clip = data?.clipData
+            val uris = (0 until (clip?.itemCount ?: 0)).mapNotNull { clip?.getItemAt(it)?.uri }.ifEmpty { listOfNotNull(data?.data) }
+            if (resultCode != Activity.RESULT_OK || uris.isEmpty()) promise.resolve(null)
+            else io.execute {
+                val files = JSONArray()
+                uris.distinct().forEach { files.put(JSONObject().put("uri", it.toString()).put("name", displayName(it) ?: "places.gpx")) }
+                promise.resolve(files.toString())
+            }
+            return
+        }
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) {
             promise.resolve(if (requestCode == REQUEST_SAVE) false else null)
@@ -190,20 +226,6 @@ class MapModule(private val ctx: ReactApplicationContext) :
         }
         when (requestCode) {
             REQUEST_MAP -> copyMap(uri, promise)
-            REQUEST_PLACES -> io.execute {
-                try {
-                    val name = displayName(uri) ?: "places.gpx"
-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { input ->
-                        input.readBytes().also {
-                            if (it.size > MAX_PLACES_BYTES) throw IllegalStateException("That file is too large (over 50 MB).")
-                        }
-                    } ?: throw IllegalStateException("Could not open that file.")
-                    val parsed = GeoImport.parse(String(bytes, Charsets.UTF_8), name).put("fileName", name)
-                    promise.resolve(parsed.toString())
-                } catch (e: Exception) {
-                    promise.reject("places_failed", e.message ?: "Could not read that file.", e)
-                }
-            }
             REQUEST_SAVE -> io.execute {
                 try {
                     ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write((content ?: "").toByteArray(Charsets.UTF_8)) }
@@ -381,7 +403,6 @@ class MapModule(private val ctx: ReactApplicationContext) :
         private const val REQUEST_SAVE = 0x6B03
         private const val PROGRESS_STEP = 8L * 1024 * 1024
         private const val SPACE_MARGIN = 200L * 1024 * 1024
-        private const val MAX_PLACES_BYTES = 50 * 1024 * 1024
         private const val COMPASS_MS = 150L
     }
 }
