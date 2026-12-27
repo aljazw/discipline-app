@@ -12,7 +12,7 @@ const MIN_SHIFT = 2;
 export const MIN_TURN = 3;
 /** A finger dragged further than this (dp) moves the map away from you. */
 const DRAG = 24;
-/** A drag starting this soon after a tap is the one-finger zoom. */
+/** A touch this soon after another is a double-tap or one-finger zoom. */
 const QUICK_ZOOM_MS = 350;
 
 /** Meters per dp; the map's world is 512 dp wide at zoom 0. */
@@ -27,6 +27,9 @@ export const needsRecenter = (
     distance(camera.center, pos) / metersPerDp(pos[1], camera.zoom) >= MIN_SHIFT ||
     (heading !== null && Math.abs(angleDelta(camera.heading, heading)) >= MIN_TURN);
 
-/** Whether a finished touch was a drag away from your position. Zooming in any way keeps following. */
-export const dragsAway = (touch: { fingers: number; moved: number; sinceLastMs: number }): boolean =>
-    touch.fingers === 1 && touch.moved > DRAG && touch.sinceLastMs > QUICK_ZOOM_MS;
+/**
+ * Whether a finished touch moved, zoomed or turned the map by hand. Any of these stops following
+ * until the locate button is pressed again; a plain tap doesn't.
+ */
+export const takesOver = (touch: { fingers: number; moved: number; sinceLastMs: number }): boolean =>
+    touch.fingers > 1 || touch.moved > DRAG || touch.sinceLastMs <= QUICK_ZOOM_MS;

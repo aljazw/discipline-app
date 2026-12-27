@@ -1,5 +1,5 @@
 import { LngLat } from '../src/types/types';
-import { dragsAway, needsRecenter } from '../src/utils/mapFollow';
+import { takesOver, needsRecenter } from '../src/utils/mapFollow';
 
 const at: LngLat = [14.5, 45];
 const camera = { center: at, zoom: 16, heading: 0 };
@@ -20,10 +20,10 @@ describe('following your position', () => {
         expect(needsRecenter({ ...camera, heading: 355 }, at, 5)).toBe(true);
         expect(needsRecenter({ ...camera, heading: 90 }, at, null)).toBe(false);
     });
-    it('stops only for a one-finger drag, never for a zoom', () => {
-        expect(dragsAway({ fingers: 1, moved: 80, sinceLastMs: 5000 })).toBe(true);
-        expect(dragsAway({ fingers: 1, moved: 5, sinceLastMs: 5000 })).toBe(false);
-        expect(dragsAway({ fingers: 2, moved: 80, sinceLastMs: 5000 })).toBe(false);
-        expect(dragsAway({ fingers: 1, moved: 80, sinceLastMs: 120 })).toBe(false);
+    it('stops for a drag, pinch, turn or double-tap zoom, but not for a tap', () => {
+        expect(takesOver({ fingers: 1, moved: 80, sinceLastMs: 5000 })).toBe(true);
+        expect(takesOver({ fingers: 2, moved: 5, sinceLastMs: 5000 })).toBe(true);
+        expect(takesOver({ fingers: 1, moved: 0, sinceLastMs: 120 })).toBe(true);
+        expect(takesOver({ fingers: 1, moved: 5, sinceLastMs: 5000 })).toBe(false);
     });
 });

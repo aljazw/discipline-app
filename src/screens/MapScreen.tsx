@@ -80,7 +80,7 @@ import {
     resolveBase,
     toggleSatellite,
 } from '../utils/mapStyle';
-import { MIN_TURN, dragsAway, needsRecenter } from '../utils/mapFollow';
+import { MIN_TURN, needsRecenter, takesOver } from '../utils/mapFollow';
 import { haptics } from '../utils/haptics';
 import { logger } from '../utils/logger';
 import { newId, shortDate } from '../utils/dates';
@@ -500,14 +500,18 @@ const MapScreen: React.FC = () => {
         }
         t.down = false;
         t.endedAt = Date.now();
-        // Let a zoom glide to its end before following again.
+        // After a tap, wait a moment: it may be the first half of a double-tap zoom.
         holdUntil.current = t.endedAt + 700;
-        if (dragsAway({ fingers: t.fingers, moved: Math.hypot(pageX - t.x, pageY - t.y), sinceLastMs: t.sinceLastMs })) {
+        if (takesOver({ fingers: t.fingers, moved: Math.hypot(pageX - t.x, pageY - t.y), sinceLastMs: t.sinceLastMs })) {
             setFollow('off');
         }
     };
     const onTouchCancel = () => {
-        touch.current.down = false;
+        const t = touch.current;
+        t.down = false;
+        if (t.fingers > 1) {
+            setFollow('off');
+        }
     };
 
     const cycleFollow = async () => {
