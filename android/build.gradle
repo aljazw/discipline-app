@@ -19,3 +19,15 @@ buildscript {
 }
 
 apply plugin: "com.facebook.react.rootproject"
+
+// The map library's own location engine never asks for the satellites on Android 12+, so
+// build it with ours instead (android/location-engine). Fails the build if the library moves.
+subprojects { p ->
+    if (p.name == "maplibre_maplibre-react-native") {
+        p.plugins.withId("com.android.library") {
+            p.extensions.getByName("androidComponents").finalizeDsl { ext ->
+                ext.sourceSets.getByName("main").java.setSrcDirs([p.file("src/main/java"), rootProject.file("location-engine")])
+            }
+        }
+    }
+}

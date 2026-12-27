@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Share, StyleSheet, View } from 'react-native';
+import { GestureResponderEvent, Share, StyleSheet, View } from 'react-native';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -12,7 +12,6 @@ import {
     MarkerView,
     ShapeSource,
     UserLocation,
-    UserTrackingMode,
 } from '@maplibre/maplibre-react-native';
 import notifee from '@notifee/react-native';
 import Dialog, { confirmActions } from '../components/Dialog';
@@ -25,6 +24,7 @@ import { DrawPanel, Fix, InfoPanel, NavBanner, NavInfo, SelectionPanel, SheetAct
 import { MapButton, MarkPin, NumberPin } from '../components/map/mapUi';
 import { SurveyPanel, surveySummary } from '../components/map/SurveyPanel';
 import { useSurvey } from '../hooks/useSurvey';
+import { useAppForeground } from '../hooks/useAppForeground';
 import { isSurveyActive } from '../utils/survey';
 import { useTheme } from '../context/ThemeContext';
 import { gutter, spacing } from '../theme';
@@ -54,6 +54,7 @@ import {
 } from '../storage';
 import {
     ARRIVE_METERS,
+    angleDelta,
     bearing,
     boundsOf,
     distance,
@@ -69,7 +70,7 @@ import {
     thin,
     turnText,
 } from '../utils/geo';
-import { MapFile, RecordingState, mapNative, requestLocation } from '../utils/mapNative';
+import { MapFile, RecordingState, hasLocation, mapNative, requestLocation } from '../utils/mapNative';
 import {
     SATELLITE_BASE,
     buildStyle,
@@ -79,6 +80,7 @@ import {
     resolveBase,
     toggleSatellite,
 } from '../utils/mapStyle';
+import { MIN_TURN, dragsAway, needsRecenter } from '../utils/mapFollow';
 import { haptics } from '../utils/haptics';
 import { logger } from '../utils/logger';
 import { newId, shortDate } from '../utils/dates';
@@ -97,6 +99,15 @@ const SURVEY_COLOR = '#119DA4';
 
 /** A position older than this counts as lost while navigating. */
 const GPS_STALE_MS = 15_000;
+/** Your spot isn't saved from a position rougher than this (meters). */
+const SAVE_ACCURACY = 50;
+/** Turning on "follow" from further out than this zooms in to where you are. */
+const FOLLOW_MIN_ZOOM = 10.5;
+const FOLLOW_ZOOM = 14;
+/** How often the position dot is redrawn; the library's default is every frame the screen can show. */
+const DOT_FPS = 15;
+/** The newest position already shown. The library hands out its last one again when the map reopens. */
+let lastFixTime = 0;
 
 type Follow = 'off' | 'north' | 'heading';
 type Mode = 'browse' | 'route' | 'measure' | 'mark';
@@ -198,6 +209,8 @@ const MapScreen: React.FC = () => {
     const [panelHeight, setPanelHeight] = useState(180);
     const [located, setLocated] = useState(false);
     const [mapReady, setMapReady] = useState(false);
+    const [styleReady, setStyleReady] = useState(false);
+    const [filesReady, setFilesReady] = useState(false);
 
     const recording = useRecording();
     const survey = useSurvey();
@@ -233,17 +246,32 @@ const MapScreen: React.FC = () => {
         } catch (e) {
             logger.warn('Could not list maps', e);
             return [];
+        } finally {
+            setFilesReady(true);
         }
     }, []);
 
     useEffect(() => {
         getMapPrefs().then(setPrefsState);
         loadFiles();
-        mapNative.serverUrl().then(setServerUrl).catch(e => logger.warn('Tile server failed', e));
+        mapNative
+            .serverUrl()
+            .then(setServerUrl)
+            .catch(e => {
+                logger.warn('Tile server failed', e);
+                setServerUrl('');
+            });
         requestLocation()
             .then(setLocated)
             .catch(() => setLocated(false));
     }, [loadFiles]);
+
+    // Location may have been allowed in the phone's settings meanwhile.
+    useAppForeground(() => {
+        hasLocation()
+            .then(ok => ok && setLocated(true))
+            .catch(() => undefined);
+    });
 
     useFocusEffect(
         useCallback(() => {
@@ -269,6 +297,7 @@ const MapScreen: React.FC = () => {
     /** The latest prefs and camera, so neither write overwrites the other with an old copy. */
     const prefsRef = useRef<MapPrefs | null>(null);
     const cameraRef = useRef<MapPrefs['camera']>(undefined);
+    const headingRef = useRef(0);
     useEffect(() => {
         prefsRef.current = prefs;
     }, [prefs]);
@@ -350,7 +379,8 @@ const MapScreen: React.FC = () => {
     const onRegionDidChange = useCallback(
         (feature: GeoJSON.Feature<GeoJSON.Point, any>) => {
             const p = feature.properties ?? {};
-            setMapHeading(p.heading ?? 0);
+            headingRef.current = p.heading ?? 0;
+            setMapHeading(headingRef.current);
             if (Array.isArray(p.visibleBounds) && p.visibleBounds.length === 2) {
                 setVisible({ ne: p.visibleBounds[0], sw: p.visibleBounds[1] });
             }
@@ -375,9 +405,10 @@ const MapScreen: React.FC = () => {
 
     const onLocation = useCallback((loc: Location) => {
         const c = loc.coords;
-        if (typeof c?.latitude !== 'number') {
+        if (typeof c?.latitude !== 'number' || loc.timestamp === lastFixTime) {
             return;
         }
+        lastFixTime = loc.timestamp ?? 0;
         const speed = c.speed && c.speed > 0 ? c.speed : 0;
         setFix({
             pos: [c.longitude, c.latitude],
@@ -390,20 +421,115 @@ const MapScreen: React.FC = () => {
 
     const moving = !!fix && fix.course !== null;
 
+    // Following: the map is moved here, never while fingers are on it (see mapFollow.ts).
+    const touch = useRef({ down: false, fingers: 0, x: 0, y: 0, sinceLastMs: 0, endedAt: 0 });
+    /** No following until then: another camera move or a zoom is still running. */
+    const holdUntil = useRef(0);
+    const compass = useRef<number | null>(null);
+    const lastTurn = useRef(0);
+    const zoomIn = useRef(false);
+
+    const recenter = useCallback(
+        (duration: number) => {
+            if (follow === 'off' || !fix || !styleReady || touch.current.down || Date.now() < holdUntil.current) {
+                return;
+            }
+            const cam = cameraRef.current ?? prefsRef.current?.camera ?? START;
+            const heading = follow === 'heading' ? fix.course ?? compass.current : null;
+            const zoom = zoomIn.current && cam.zoom < FOLLOW_MIN_ZOOM ? FOLLOW_ZOOM : undefined;
+            zoomIn.current = false;
+            if (zoom === undefined && !needsRecenter({ ...cam, heading: headingRef.current }, fix.pos, heading)) {
+                return;
+            }
+            if (heading !== null) {
+                lastTurn.current = heading;
+            }
+            if (zoom !== undefined) {
+                holdUntil.current = Date.now() + 700;
+            }
+            camera.current?.setCamera({
+                centerCoordinate: fix.pos,
+                ...(heading !== null ? { heading } : {}),
+                ...(zoom !== undefined ? { zoomLevel: zoom } : {}),
+                animationDuration: zoom !== undefined ? 600 : duration,
+                animationMode: zoom !== undefined ? 'easeTo' : 'linearTo',
+            });
+        },
+        [follow, fix, styleReady],
+    );
+    const recenterRef = useRef(recenter);
+    recenterRef.current = recenter;
+
+    useEffect(() => {
+        zoomIn.current = follow !== 'off';
+    }, [follow]);
+    useEffect(() => recenter(800), [recenter]);
+
+    // Standing still, the map turns with the compass; moving, with the GPS course.
+    useFocusEffect(
+        useCallback(() => {
+            if (follow !== 'heading' || moving) {
+                return;
+            }
+            const stop = mapNative.watchCompass(heading => {
+                compass.current = heading;
+                if (Math.abs(angleDelta(lastTurn.current, heading)) >= MIN_TURN) {
+                    recenterRef.current(250);
+                }
+            });
+            return () => {
+                stop();
+                compass.current = null;
+            };
+        }, [follow, moving]),
+    );
+
+    const onTouchStart = (e: GestureResponderEvent) => {
+        const { touches, pageX, pageY } = e.nativeEvent;
+        const t = touch.current;
+        if (!t.down) {
+            touch.current = { down: true, fingers: 0, x: pageX, y: pageY, sinceLastMs: Date.now() - t.endedAt, endedAt: t.endedAt };
+        }
+        touch.current.fingers = Math.max(touch.current.fingers, touches.length);
+    };
+    const onTouchEnd = (e: GestureResponderEvent) => {
+        const { touches, pageX, pageY } = e.nativeEvent;
+        const t = touch.current;
+        if (touches.length > 0 || !t.down) {
+            return;
+        }
+        t.down = false;
+        t.endedAt = Date.now();
+        // Let a zoom glide to its end before following again.
+        holdUntil.current = t.endedAt + 700;
+        if (dragsAway({ fingers: t.fingers, moved: Math.hypot(pageX - t.x, pageY - t.y), sinceLastMs: t.sinceLastMs })) {
+            setFollow('off');
+        }
+    };
+    const onTouchCancel = () => {
+        touch.current.down = false;
+    };
+
     const cycleFollow = async () => {
         if (!(await requestLocation())) {
             setError('Allow location access to see where you are on the map.');
             return;
         }
         setLocated(true);
-        setFollow(f => (f === 'off' ? 'north' : f === 'north' ? 'heading' : 'north'));
+        holdUntil.current = 0;
+        if (follow === 'heading') {
+            resetNorth();
+        } else {
+            setFollow(follow === 'off' ? 'north' : 'heading');
+        }
     };
 
     const resetNorth = () => {
         if (follow === 'heading') {
             setFollow('north');
         }
-        camera.current?.setCamera({ heading: 0, animationDuration: 400 });
+        holdUntil.current = Date.now() + 500;
+        camera.current?.setCamera({ heading: 0, animationDuration: 400, animationMode: 'easeTo' });
     };
 
     // ---- navigation ------------------------------------------------------------------
@@ -672,7 +798,13 @@ const MapScreen: React.FC = () => {
     };
 
     const saveHere = () => {
-        if (fix) {
+        if (fix && fix.at && Date.now() - fix.at > GPS_STALE_MS) {
+            setError('The GPS signal is lost, so your spot was not saved. Try again when it is back.');
+        } else if (fix && fix.accuracy !== null && fix.accuracy > SAVE_ACCURACY) {
+            setError(
+                `Your position is only known to about ${formatDistance(fix.accuracy, units)}. Wait a moment for a precise one.`,
+            );
+        } else if (fix) {
             quickSave(fix.pos);
         } else {
             setError(located ? 'Still waiting for a GPS fix.' : 'Allow location access to save where you are.');
@@ -813,7 +945,8 @@ const MapScreen: React.FC = () => {
     // ---- what's drawn --------------------------------------------------------------------
 
     // Only what the style uses: changing units or toggles mustn't reload the map.
-    const baseKey = prefs?.base;
+    // A map file waits for the file list and tile server, or Streets would load first and be thrown away.
+    const baseKey = prefs?.base.startsWith('file:') && (!filesReady || serverUrl === null) ? undefined : prefs?.base;
     const custom = prefs?.custom;
     const seamarks = !!prefs?.seamarks;
     const base = useMemo(
@@ -827,7 +960,8 @@ const MapScreen: React.FC = () => {
 
     /** A map file has no tiles below its lowest zoom, so don't let the camera go there. */
     const fileMap = base?.kind === 'file' ? base.file : null;
-    const minZoom = fileMap ? fileMap.minZoom : undefined;
+    // 0, not undefined: the map would keep the previous map's limit and refuse to zoom out.
+    const minZoom = fileMap ? fileMap.minZoom : 0;
 
     /** Opening a map file while looking elsewhere (or too far out) shows only black: jump to the file. */
     useEffect(() => {
@@ -1064,117 +1198,113 @@ const MapScreen: React.FC = () => {
     }
 
     const initial = prefs.camera ?? START;
-    const followMode =
-        follow === 'heading' ? (moving ? UserTrackingMode.FollowWithCourse : UserTrackingMode.FollowWithHeading) : UserTrackingMode.Follow;
 
     return (
         <View style={[styles.flex, { backgroundColor: colors.background }]}>
-            <MapView
-                style={styles.flex}
-                mapStyle={mapStyle}
-                logoEnabled={false}
-                compassEnabled={false}
-                attributionEnabled
-                attributionPosition={{ bottom: panelHeight + insets.bottom + spacing.lg, left: spacing.sm }}
-                onPress={onMapPress}
-                onLongPress={onMapLongPress}
-                onRegionDidChange={onRegionDidChange}
-                onDidFinishLoadingMap={() => setMapReady(true)}
-                regionDidChangeDebounceTime={300}>
-                <Camera
-                    ref={camera}
-                    defaultSettings={{
-                        centerCoordinate: initial.center,
-                        zoomLevel: minZoom !== undefined ? Math.max(initial.zoom, minZoom) : initial.zoom,
-                    }}
-                    minZoomLevel={minZoom}
-                    followUserLocation={follow !== 'off'}
-                    followUserMode={followMode}
-                    onUserTrackingModeChange={e => {
-                        if (!e.nativeEvent.payload.followUserLocation) {
-                            setFollow('off');
-                        }
-                    }}
-                />
-                {located ? (
-                    <UserLocation
-                        visible
-                        renderMode="native"
-                        androidRenderMode={moving ? 'gps' : 'compass'}
-                        onUpdate={onLocation}
+            <View style={styles.flex} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} onTouchCancel={onTouchCancel}>
+                <MapView
+                    style={styles.flex}
+                    mapStyle={mapStyle}
+                    logoEnabled={false}
+                    compassEnabled={false}
+                    attributionEnabled
+                    attributionPosition={{ bottom: panelHeight + insets.bottom + spacing.lg, left: spacing.sm }}
+                    onPress={onMapPress}
+                    onLongPress={onMapLongPress}
+                    onRegionDidChange={onRegionDidChange}
+                    onDidFinishLoadingStyle={() => setStyleReady(true)}
+                    onDidFinishLoadingMap={() => setMapReady(true)}
+                    regionDidChangeDebounceTime={300}>
+                    <Camera
+                        ref={camera}
+                        defaultSettings={{
+                            centerCoordinate: initial.center,
+                            zoomLevel: Math.max(initial.zoom, minZoom),
+                        }}
+                        minZoomLevel={minZoom}
                     />
-                ) : null}
+                    {located ? (
+                        <UserLocation
+                            visible
+                            renderMode="native"
+                            androidRenderMode={moving ? 'gps' : 'compass'}
+                            // The limit is ignored until the map has its style, so it's only given then.
+                            androidPreferredFramesPerSecond={styleReady ? DOT_FPS : 0}
+                            onUpdate={onLocation}
+                        />
+                    ) : null}
 
-                <ShapeSource id="tracks" shape={tracksShape} onPress={onTrackPress} hitbox={{ width: 16, height: 16 }}>
-                    <LineLayer
-                        id="tracks-line"
-                        style={layers.tracks}
-                    />
-                </ShapeSource>
-                <ShapeSource id="shown-track" shape={shownTrackShape}>
-                    <LineLayer
-                        id="shown-track-line"
-                        style={layers.shownTrack}
-                    />
-                </ShapeSource>
-                <ShapeSource id="routes" shape={routesShape} onPress={onRoutePress} hitbox={{ width: 16, height: 16 }}>
-                    <LineLayer
-                        id="routes-line"
-                        style={layers.routes}
-                    />
-                </ShapeSource>
-                <ShapeSource id="selected-route" shape={selectedRouteShape}>
-                    <LineLayer id="selected-route-line" style={layers.selectedRoute} />
-                </ShapeSource>
-                <ShapeSource id="nav-route" shape={navRouteShape}>
-                    <LineLayer
-                        id="nav-route-line"
-                        style={layers.navRoute}
-                    />
-                </ShapeSource>
-                <ShapeSource id="nav-line" shape={navLineShape}>
-                    <LineLayer id="nav-line-layer" style={layers.navLine} />
-                </ShapeSource>
-                <ShapeSource id="live-track" shape={liveShape}>
-                    <LineLayer
-                        id="live-track-line"
-                        style={layers.live}
-                    />
-                </ShapeSource>
-                <ShapeSource id="survey-track" shape={surveyShape}>
-                    <LineLayer id="survey-track-line" style={layers.survey} />
-                </ShapeSource>
-                <ShapeSource id="draft" shape={draftShape}>
-                    <LineLayer
-                        id="draft-line"
-                        style={layers.draft}
-                    />
-                </ShapeSource>
-                <ShapeSource id="draft-points" shape={draftPoints}>
-                    <CircleLayer
-                        id="draft-points-circle"
-                        style={layers.draftPoints}
-                    />
-                </ShapeSource>
+                    <ShapeSource id="tracks" shape={tracksShape} onPress={onTrackPress} hitbox={{ width: 16, height: 16 }}>
+                        <LineLayer
+                            id="tracks-line"
+                            style={layers.tracks}
+                        />
+                    </ShapeSource>
+                    <ShapeSource id="shown-track" shape={shownTrackShape}>
+                        <LineLayer
+                            id="shown-track-line"
+                            style={layers.shownTrack}
+                        />
+                    </ShapeSource>
+                    <ShapeSource id="routes" shape={routesShape} onPress={onRoutePress} hitbox={{ width: 16, height: 16 }}>
+                        <LineLayer
+                            id="routes-line"
+                            style={layers.routes}
+                        />
+                    </ShapeSource>
+                    <ShapeSource id="selected-route" shape={selectedRouteShape}>
+                        <LineLayer id="selected-route-line" style={layers.selectedRoute} />
+                    </ShapeSource>
+                    <ShapeSource id="nav-route" shape={navRouteShape}>
+                        <LineLayer
+                            id="nav-route-line"
+                            style={layers.navRoute}
+                        />
+                    </ShapeSource>
+                    <ShapeSource id="nav-line" shape={navLineShape}>
+                        <LineLayer id="nav-line-layer" style={layers.navLine} />
+                    </ShapeSource>
+                    <ShapeSource id="live-track" shape={liveShape}>
+                        <LineLayer
+                            id="live-track-line"
+                            style={layers.live}
+                        />
+                    </ShapeSource>
+                    <ShapeSource id="survey-track" shape={surveyShape}>
+                        <LineLayer id="survey-track-line" style={layers.survey} />
+                    </ShapeSource>
+                    <ShapeSource id="draft" shape={draftShape}>
+                        <LineLayer
+                            id="draft-line"
+                            style={layers.draft}
+                        />
+                    </ShapeSource>
+                    <ShapeSource id="draft-points" shape={draftPoints}>
+                        <CircleLayer
+                            id="draft-points-circle"
+                            style={layers.draftPoints}
+                        />
+                    </ShapeSource>
 
-                <ShapeSource id="marks-hit" shape={marksHitShape} onPress={onMarkPress} hitbox={{ width: 44, height: 44 }}>
-                    <CircleLayer id="marks-hit-area" style={layers.markHit} />
-                </ShapeSource>
+                    <ShapeSource id="marks-hit" shape={marksHitShape} onPress={onMarkPress} hitbox={{ width: 44, height: 44 }}>
+                        <CircleLayer id="marks-hit-area" style={layers.markHit} />
+                    </ShapeSource>
 
-                {markPins}
-                {surveyMarkers.map(m => (
-                    <MarkerView key={`survey-${m.number}`} coordinate={[m.lon!, m.lat!]} anchor={{ x: 0.5, y: 0.34 }} allowOverlap>
-                        <NumberPin number={m.number} color={SURVEY_COLOR} text={m.text} />
-                    </MarkerView>
-                ))}
-                {selection?.kind === 'point' ? (
-                    <MarkerView coordinate={selection.pos} anchor={{ x: 0.5, y: 1 }} allowOverlap>
-                        <View style={styles.droppedPin}>
-                            <Icon name="Pin" size={34} tint={colors.primaryRed} strokeWidth={2.2} />
-                        </View>
-                    </MarkerView>
-                ) : null}
-            </MapView>
+                    {markPins}
+                    {surveyMarkers.map(m => (
+                        <MarkerView key={`survey-${m.number}`} coordinate={[m.lon!, m.lat!]} anchor={{ x: 0.5, y: 0.34 }} allowOverlap>
+                            <NumberPin number={m.number} color={SURVEY_COLOR} text={m.text} />
+                        </MarkerView>
+                    ))}
+                    {selection?.kind === 'point' ? (
+                        <MarkerView coordinate={selection.pos} anchor={{ x: 0.5, y: 1 }} allowOverlap>
+                            <View style={styles.droppedPin}>
+                                <Icon name="Pin" size={34} tint={colors.primaryRed} strokeWidth={2.2} />
+                            </View>
+                        </MarkerView>
+                    ) : null}
+                </MapView>
+            </View>
 
             {/* Top: back; right: layers and compass. */}
             <View style={[styles.top, { top: insets.top + spacing.sm }]} pointerEvents="box-none">

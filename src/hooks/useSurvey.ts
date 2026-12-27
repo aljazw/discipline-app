@@ -55,7 +55,8 @@ export const useSurvey = () => {
                 lines.current = appendPoints(lines.current, lastSegment, more);
                 setSegments(lines.current);
             }
-            if (latest.current === before) {
+            // Unchanged (no survey running) mustn't redraw the whole map screen every second.
+            if (latest.current === before && JSON.stringify(s) !== JSON.stringify(before)) {
                 setState(s);
             }
         } catch (error) {
