@@ -108,7 +108,7 @@ export const SurveyPanel: React.FC<{
     units: MapUnits;
     /** Hides the panel; a running survey keeps recording and shows in the map's bottom bar. */
     onClose: () => void;
-    /** Recording started: the map shows and follows your position. */
+    /** Recording started: the map shows your position. */
     onStarted: () => void;
     onSaved: () => void;
     style?: StyleProp<ViewStyle>;

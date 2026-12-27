@@ -1,6 +1,6 @@
 /**
  * Bridge to MapModule.kt: offline map files and their tile server, GPX / KML /
- * GeoJSON import, file export, the compass and track recording (TrackService).
+ * GeoJSON import, file export and track recording (TrackService).
  */
 import { NativeEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native';
 import { MapUnits, Track, TrackPoint, TrackSummary } from '../types/types';
@@ -127,19 +127,6 @@ export const mapNative = {
         MapNative.saveFile(fileName, mimeType, content),
 
     setKeepAwake: (enabled: boolean) => MapNative?.setKeepAwake(enabled),
-
-    /** Compass heading (true north) a few times a second, while subscribed. */
-    watchCompass: (listener: (heading: number) => void) => {
-        if (!MapNative || !events) {
-            return () => {};
-        }
-        const sub = events.addListener('MapCompass', (e: { heading: number }) => listener(e.heading));
-        MapNative.startCompass();
-        return () => {
-            sub.remove();
-            MapNative.stopCompass();
-        };
-    },
 
     // ---- tracks ---------------------------------------------------------------
 

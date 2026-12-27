@@ -1,20 +1,10 @@
 package com.disciplineapp.map
 
-import android.Manifest
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.hardware.GeomagneticField
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.location.LocationManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.WindowManager
-import androidx.core.content.ContextCompat
 import com.disciplineapp.appName
 import com.disciplineapp.survey.SurveyStore
 import com.facebook.react.bridge.ActivityEventListener
@@ -32,13 +22,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * JS bridge for the map tool: offline map files and the local tile server,
- * GPX / KML / GeoJSON import and file export, the compass, and track
+ * GPX / KML / GeoJSON import and file export, and track
  * recording ([TrackService]). Results cross the bridge as JSON strings.
  *
- * Events: "MapImportProgress" {copied, total}, "MapCompass" {heading}.
+ * Events: "MapImportProgress" {copied, total}.
  */
 class MapModule(private val ctx: ReactApplicationContext) :
-    ReactContextBaseJavaModule(ctx), ActivityEventListener, SensorEventListener {
+    ReactContextBaseJavaModule(ctx), ActivityEventListener {
 
     private val io = Executors.newSingleThreadExecutor()
     /** Copying a big map takes minutes; it gets its own thread so the rest stays responsive. */
@@ -289,66 +279,6 @@ class MapModule(private val ctx: ReactApplicationContext) :
     @ReactMethod
     fun renameTrack(id: String, name: String, promise: Promise) = background(promise) { TrackStore.rename(ctx, id, name) }
 
-    // ---- compass ------------------------------------------------------------
-
-    private var sensors: SensorManager? = null
-    private val rotation = FloatArray(9)
-    private val orientation = FloatArray(3)
-    private var declination = 0f
-    private var smoothed = Float.NaN
-    private var lastEmit = 0L
-
-    @ReactMethod
-    fun startCompass() {
-        val manager = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        val sensor = manager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return
-        declination = trueNorthOffset()
-        sensors?.unregisterListener(this)
-        sensors = manager
-        manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_UI)
-    }
-
-    @ReactMethod
-    fun stopCompass() {
-        sensors?.unregisterListener(this)
-        sensors = null
-        smoothed = Float.NaN
-    }
-
-    /** Magnetic declination at the last known position, so headings point to true north. */
-    private fun trueNorthOffset(): Float {
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            return 0f
-        }
-        val lm = ctx.getSystemService(LocationManager::class.java)
-        val last = runCatching {
-            lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-        }.getOrNull() ?: return 0f
-        return GeomagneticField(
-            last.latitude.toFloat(), last.longitude.toFloat(), last.altitude.toFloat(), System.currentTimeMillis(),
-        ).declination
-    }
-
-    override fun onSensorChanged(event: SensorEvent) {
-        SensorManager.getRotationMatrixFromVector(rotation, event.values)
-        SensorManager.getOrientation(rotation, orientation)
-        val heading = (Math.toDegrees(orientation[0].toDouble()).toFloat() + declination + 360f) % 360f
-        // Low-pass filter on the circle, so the needle doesn't jitter or spin at 0°/360°.
-        smoothed = if (smoothed.isNaN()) heading else {
-            var delta = heading - smoothed
-            if (delta > 180) delta -= 360
-            if (delta < -180) delta += 360
-            (smoothed + delta * 0.2f + 360f) % 360f
-        }
-        val now = System.currentTimeMillis()
-        if (now - lastEmit < COMPASS_MS) return
-        lastEmit = now
-        val map = Arguments.createMap().apply { putDouble("heading", smoothed.toDouble()) }
-        ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java).emit("MapCompass", map)
-    }
-
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-
     // ---- misc ---------------------------------------------------------------
 
     /** Keeps the screen on while the map is open, if the user wants it. */
@@ -369,7 +299,6 @@ class MapModule(private val ctx: ReactApplicationContext) :
     fun removeListeners(count: Int) {}
 
     override fun invalidate() {
-        stopCompass()
         super.invalidate()
     }
 
@@ -403,6 +332,5 @@ class MapModule(private val ctx: ReactApplicationContext) :
         private const val REQUEST_SAVE = 0x6B03
         private const val PROGRESS_STEP = 8L * 1024 * 1024
         private const val SPACE_MARGIN = 200L * 1024 * 1024
-        private const val COMPASS_MS = 150L
     }
 }

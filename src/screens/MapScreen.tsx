@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GestureResponderEvent, Share, StyleSheet, View } from 'react-native';
+import { Share, StyleSheet, View } from 'react-native';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -54,7 +54,6 @@ import {
 } from '../storage';
 import {
     ARRIVE_METERS,
-    angleDelta,
     bearing,
     boundsOf,
     distance,
@@ -80,7 +79,6 @@ import {
     resolveBase,
     toggleSatellite,
 } from '../utils/mapStyle';
-import { MIN_TURN, needsRecenter, takesOver } from '../utils/mapFollow';
 import { haptics } from '../utils/haptics';
 import { logger } from '../utils/logger';
 import { newId, shortDate } from '../utils/dates';
@@ -90,7 +88,7 @@ const IDLE: RecordingState = { status: 'idle', distance: 0, movingMs: 0, maxSpee
 const START = { center: [14.5, 45.5] as LngLat, zoom: 5 };
 /** At most this many place pins at once; the rest show when zoomed in. */
 const MAX_PINS = 150;
-/** Faster than this (m/s) the GPS course is the heading; slower, the compass. */
+/** Faster than this (m/s) the dot points along the GPS course; slower, with the compass. */
 const MOVING = 1.2;
 /** Recorded tracks are drawn in violet, apart from routes (accent) and the live track (red). */
 const TRACK_COLOR = '#8A6FD1';
@@ -101,15 +99,14 @@ const SURVEY_COLOR = '#119DA4';
 const GPS_STALE_MS = 15_000;
 /** Your spot isn't saved from a position rougher than this (meters). */
 const SAVE_ACCURACY = 50;
-/** Turning on "follow" from further out than this zooms in to where you are. */
-const FOLLOW_MIN_ZOOM = 10.5;
-const FOLLOW_ZOOM = 14;
+/** Going to your location from further out than this also zooms in. */
+const LOCATE_MIN_ZOOM = 10.5;
+const LOCATE_ZOOM = 14;
 /** How often the position dot is redrawn; the library's default is every frame the screen can show. */
 const DOT_FPS = 15;
 /** The newest position already shown. The library hands out its last one again when the map reopens. */
 let lastFixTime = 0;
 
-type Follow = 'off' | 'north' | 'heading';
 type Mode = 'browse' | 'route' | 'measure' | 'mark';
 type Selection =
     | { kind: 'point'; pos: LngLat }
@@ -190,7 +187,6 @@ const MapScreen: React.FC = () => {
     const [shownTrack, setShownTrack] = useState<Track | null>(null);
 
     const [fix, setFix] = useState<Fix | null>(null);
-    const [follow, setFollow] = useState<Follow>('off');
     const [mapHeading, setMapHeading] = useState(0);
     const [visible, setVisible] = useState<{ ne: LngLat; sw: LngLat } | null>(null);
 
@@ -297,7 +293,8 @@ const MapScreen: React.FC = () => {
     /** The latest prefs and camera, so neither write overwrites the other with an old copy. */
     const prefsRef = useRef<MapPrefs | null>(null);
     const cameraRef = useRef<MapPrefs['camera']>(undefined);
-    const headingRef = useRef(0);
+    /** Go to your location as soon as it is known; touching the map cancels it. */
+    const goWhenFound = useRef(false);
     useEffect(() => {
         prefsRef.current = prefs;
     }, [prefs]);
@@ -316,7 +313,7 @@ const MapScreen: React.FC = () => {
         if (!b) {
             return;
         }
-        setFollow('off');
+        goWhenFound.current = false;
         if (distance(b.ne, b.sw) < 50) {
             camera.current?.setCamera({ centerCoordinate: b.ne, zoomLevel: 16, animationDuration: 600 });
         } else {
@@ -379,8 +376,7 @@ const MapScreen: React.FC = () => {
     const onRegionDidChange = useCallback(
         (feature: GeoJSON.Feature<GeoJSON.Point, any>) => {
             const p = feature.properties ?? {};
-            headingRef.current = p.heading ?? 0;
-            setMapHeading(headingRef.current);
+            setMapHeading(p.heading ?? 0);
             if (Array.isArray(p.visibleBounds) && p.visibleBounds.length === 2) {
                 setVisible({ ne: p.visibleBounds[0], sw: p.visibleBounds[1] });
             }
@@ -421,129 +417,56 @@ const MapScreen: React.FC = () => {
 
     const moving = !!fix && fix.course !== null;
 
-    // Following: the map is moved here, never while fingers are on it (see mapFollow.ts).
-    const touch = useRef({ down: false, fingers: 0, x: 0, y: 0, sinceLastMs: 0, endedAt: 0 });
-    /** No following until then: another camera move or a zoom is still running. */
-    const holdUntil = useRef(0);
-    const compass = useRef<number | null>(null);
-    const lastTurn = useRef(0);
-    const zoomIn = useRef(false);
+    // The map goes to your location once, when asked. It never follows or turns by itself.
+    const moveTo = useCallback((pos: LngLat) => {
+        const { zoom } = cameraRef.current ?? prefsRef.current?.camera ?? START;
+        camera.current?.setCamera({
+            centerCoordinate: pos,
+            ...(zoom < LOCATE_MIN_ZOOM ? { zoomLevel: LOCATE_ZOOM } : {}),
+            animationDuration: 600,
+            animationMode: 'easeTo',
+        });
+    }, []);
 
-    const recenter = useCallback(
-        (duration: number) => {
-            if (follow === 'off' || !fix || !styleReady || touch.current.down || Date.now() < holdUntil.current) {
-                return;
-            }
-            const cam = cameraRef.current ?? prefsRef.current?.camera ?? START;
-            const heading = follow === 'heading' ? fix.course ?? compass.current : null;
-            const zoom = zoomIn.current && cam.zoom < FOLLOW_MIN_ZOOM ? FOLLOW_ZOOM : undefined;
-            zoomIn.current = false;
-            if (zoom === undefined && !needsRecenter({ ...cam, heading: headingRef.current }, fix.pos, heading)) {
-                return;
-            }
-            if (heading !== null) {
-                lastTurn.current = heading;
-            }
-            if (zoom !== undefined) {
-                holdUntil.current = Date.now() + 700;
-            }
-            camera.current?.setCamera({
-                centerCoordinate: fix.pos,
-                ...(heading !== null ? { heading } : {}),
-                ...(zoom !== undefined ? { zoomLevel: zoom } : {}),
-                animationDuration: zoom !== undefined ? 600 : duration,
-                animationMode: zoom !== undefined ? 'easeTo' : 'linearTo',
-            });
-        },
-        [follow, fix, styleReady],
-    );
-    const recenterRef = useRef(recenter);
-    recenterRef.current = recenter;
+    const goToMe = () => {
+        if (fix && styleReady) {
+            moveTo(fix.pos);
+        }
+        // No position yet, or an old one from before the app was out of sight: go when a new one comes.
+        goWhenFound.current = !fix || !styleReady || Date.now() - (fix.at ?? 0) > GPS_STALE_MS;
+    };
 
     useEffect(() => {
-        zoomIn.current = follow !== 'off';
-    }, [follow]);
-    useEffect(() => recenter(800), [recenter]);
+        if (goWhenFound.current && fix && styleReady && Date.now() - (fix.at ?? 0) <= GPS_STALE_MS) {
+            goWhenFound.current = false;
+            moveTo(fix.pos);
+        }
+    }, [fix, styleReady, moveTo]);
 
-    // Standing still, the map turns with the compass; moving, with the GPS course.
-    useFocusEffect(
-        useCallback(() => {
-            if (follow !== 'heading' || moving) {
-                return;
-            }
-            const stop = mapNative.watchCompass(heading => {
-                compass.current = heading;
-                if (Math.abs(angleDelta(lastTurn.current, heading)) >= MIN_TURN) {
-                    recenterRef.current(250);
-                }
-            });
-            return () => {
-                stop();
-                compass.current = null;
-            };
-        }, [follow, moving]),
-    );
-
-    const onTouchStart = (e: GestureResponderEvent) => {
-        const { touches, pageX, pageY } = e.nativeEvent;
-        const t = touch.current;
-        if (!t.down) {
-            touch.current = { down: true, fingers: 0, x: pageX, y: pageY, sinceLastMs: Date.now() - t.endedAt, endedAt: t.endedAt };
-        }
-        touch.current.fingers = Math.max(touch.current.fingers, touches.length);
-    };
-    const onTouchEnd = (e: GestureResponderEvent) => {
-        const { touches, pageX, pageY } = e.nativeEvent;
-        const t = touch.current;
-        if (touches.length > 0 || !t.down) {
-            return;
-        }
-        t.down = false;
-        t.endedAt = Date.now();
-        // After a tap, wait a moment: it may be the first half of a double-tap zoom.
-        holdUntil.current = t.endedAt + 700;
-        if (takesOver({ fingers: t.fingers, moved: Math.hypot(pageX - t.x, pageY - t.y), sinceLastMs: t.sinceLastMs })) {
-            setFollow('off');
-        }
-    };
-    const onTouchCancel = () => {
-        const t = touch.current;
-        t.down = false;
-        if (t.fingers > 1) {
-            setFollow('off');
-        }
-    };
-
-    const cycleFollow = async () => {
+    const onLocate = async () => {
         if (!(await requestLocation())) {
             setError('Allow location access to see where you are on the map.');
             return;
         }
         setLocated(true);
-        holdUntil.current = 0;
-        if (follow === 'heading') {
-            resetNorth();
-        } else {
-            setFollow(follow === 'off' ? 'north' : 'heading');
-        }
+        goToMe();
     };
 
     const resetNorth = () => {
-        if (follow === 'heading') {
-            setFollow('north');
-        }
-        holdUntil.current = Date.now() + 500;
         camera.current?.setCamera({ heading: 0, animationDuration: 400, animationMode: 'easeTo' });
     };
 
     // ---- navigation ------------------------------------------------------------------
+
+    const goToMeRef = useRef(goToMe);
+    goToMeRef.current = goToMe;
 
     const startNav = useCallback((next: Nav) => {
         lastAlert.current = '';
         setNav(next);
         setSelection(null);
         setMode('browse');
-        setFollow('north');
+        goToMeRef.current();
         haptics.success();
     }, []);
 
@@ -555,7 +478,6 @@ const MapScreen: React.FC = () => {
                 if (saved) {
                     setNav(n => n ?? saved);
                     setLocated(true);
-                    setFollow(f => (f === 'off' ? 'north' : f));
                 }
             })
             .catch(e => logger.warn('Could not restore navigation', e))
@@ -667,9 +589,6 @@ const MapScreen: React.FC = () => {
         try {
             recording.setState(await mapNative.startTrack(trackName(), prefs?.units ?? 'metric'));
             haptics.success();
-            if (follow === 'off') {
-                setFollow('north');
-            }
         } catch (e: any) {
             setError(e?.message ?? 'Could not start recording.');
         }
@@ -802,7 +721,7 @@ const MapScreen: React.FC = () => {
     };
 
     const saveHere = () => {
-        if (fix && fix.at && Date.now() - fix.at > GPS_STALE_MS) {
+        if (fix && fix.at && Date.now() - (fix.at ?? 0) > GPS_STALE_MS) {
             setError('The GPS signal is lost, so your spot was not saved. Try again when it is back.');
         } else if (fix && fix.accuracy !== null && fix.accuracy > SAVE_ACCURACY) {
             setError(
@@ -979,7 +898,7 @@ const MapScreen: React.FC = () => {
         if (inside && cam.zoom >= fileMap.minZoom) {
             return;
         }
-        setFollow('off');
+        goWhenFound.current = false;
         if (b) {
             const [w, s, e, n] = b;
             camera.current?.fitBounds([e, n], [w, s], 40, 600);
@@ -1205,7 +1124,7 @@ const MapScreen: React.FC = () => {
 
     return (
         <View style={[styles.flex, { backgroundColor: colors.background }]}>
-            <View style={styles.flex} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} onTouchCancel={onTouchCancel}>
+            <View style={styles.flex} onTouchStart={() => (goWhenFound.current = false)}>
                 <MapView
                     style={styles.flex}
                     mapStyle={mapStyle}
@@ -1345,13 +1264,7 @@ const MapScreen: React.FC = () => {
                         style={styles.stackedBottom}
                     />
                     <MapButton icon="PinAdd" label="Mark my location" onPress={saveHere} style={styles.stackedBottom} />
-                    <MapButton
-                        icon={follow === 'off' ? 'LocateOff' : 'Locate'}
-                        label={follow === 'off' ? 'Show my location' : follow === 'north' ? 'Turn map with heading' : 'North up'}
-                        active={follow !== 'off'}
-                        onPress={cycleFollow}>
-                        {follow === 'heading' ? <Icon name="Navigate" size={20} tint={colors.accent} /> : undefined}
-                    </MapButton>
+                    <MapButton icon="Locate" label="Go to my location" onPress={onLocate} />
                 </View>
                 <View onLayout={e => setPanelHeight(e.nativeEvent.layout.height)}>
                     {drawPanel ??
@@ -1363,9 +1276,6 @@ const MapScreen: React.FC = () => {
                                 onClose={() => setSurveyOpen(false)}
                                 onStarted={() => {
                                     setLocated(true);
-                                    if (follow === 'off') {
-                                        setFollow('north');
-                                    }
                                 }}
                                 onSaved={() => navigation.navigate('MapLibrary', { tab: 'surveys' })}
                             />
