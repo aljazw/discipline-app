@@ -4,7 +4,6 @@ import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navig
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
     Camera,
-    CameraRef,
     CircleLayer,
     LineLayer,
     Location,
@@ -176,7 +175,6 @@ const MapScreen: React.FC = () => {
     const navigation = useNavigation<RootStackNavigation>();
     const route = useRoute<RouteProp<RootStackParamList, 'Map'>>();
     const insets = useSafeAreaInsets();
-    const camera = useRef<CameraRef>(null);
 
     const [prefs, setPrefsState] = useState<MapPrefs | null>(null);
     const [files, setFiles] = useState<MapFile[]>([]);
@@ -315,9 +313,13 @@ const MapScreen: React.FC = () => {
         }
         goWhenFound.current = false;
         if (distance(b.ne, b.sw) < 50) {
-            camera.current?.setCamera({ centerCoordinate: b.ne, zoomLevel: 16, animationDuration: 600 });
+            mapNative.moveCamera({ center: b.ne, zoom: 16, duration: 600 });
         } else {
-            camera.current?.fitBounds(b.ne, b.sw, [100, 60, panelHeight + 40, 60], 600);
+            mapNative.moveCamera({
+                bounds: [b.sw[0], b.sw[1], b.ne[0], b.ne[1]],
+                padding: [100, 60, panelHeight + 40, 60],
+                duration: 600,
+            });
         }
     }, [panelHeight]);
 
@@ -420,11 +422,10 @@ const MapScreen: React.FC = () => {
     // The map goes to your location once, when asked. It never follows or turns by itself.
     const moveTo = useCallback((pos: LngLat) => {
         const { zoom } = cameraRef.current ?? prefsRef.current?.camera ?? START;
-        camera.current?.setCamera({
-            centerCoordinate: pos,
-            ...(zoom < LOCATE_MIN_ZOOM ? { zoomLevel: LOCATE_ZOOM } : {}),
-            animationDuration: 600,
-            animationMode: 'easeTo',
+        mapNative.moveCamera({
+            center: pos,
+            ...(zoom < LOCATE_MIN_ZOOM ? { zoom: LOCATE_ZOOM } : {}),
+            duration: 600,
         });
     }, []);
 
@@ -453,7 +454,7 @@ const MapScreen: React.FC = () => {
     };
 
     const resetNorth = () => {
-        camera.current?.setCamera({ heading: 0, animationDuration: 400, animationMode: 'easeTo' });
+        mapNative.moveCamera({ heading: 0, duration: 400 });
     };
 
     // ---- navigation ------------------------------------------------------------------
@@ -827,8 +828,7 @@ const MapScreen: React.FC = () => {
                     savePrefs({ ...prefs, base: fileBaseId(file) });
                 }
                 if (file.bounds) {
-                    const [w, s, e, n] = file.bounds;
-                    camera.current?.fitBounds([e, n], [w, s], 40, 800);
+                    mapNative.moveCamera({ bounds: file.bounds, padding: [40, 40, 40, 40], duration: 800 });
                 }
                 setLayersOpen(false);
             }
@@ -900,10 +900,9 @@ const MapScreen: React.FC = () => {
         }
         goWhenFound.current = false;
         if (b) {
-            const [w, s, e, n] = b;
-            camera.current?.fitBounds([e, n], [w, s], 40, 600);
+            mapNative.moveCamera({ bounds: b, padding: [40, 40, 40, 40], duration: 600 });
         } else {
-            camera.current?.setCamera({ centerCoordinate: cam.center, zoomLevel: fileMap.minZoom, animationDuration: 600 });
+            mapNative.moveCamera({ center: cam.center, zoom: fileMap.minZoom, duration: 600 });
         }
         // Only when the chosen file or map readiness changes, not on every camera move.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1139,7 +1138,6 @@ const MapScreen: React.FC = () => {
                     onDidFinishLoadingMap={() => setMapReady(true)}
                     regionDidChangeDebounceTime={300}>
                     <Camera
-                        ref={camera}
                         defaultSettings={{
                             centerCoordinate: initial.center,
                             zoomLevel: Math.max(initial.zoom, minZoom),

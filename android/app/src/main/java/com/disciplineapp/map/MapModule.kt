@@ -13,9 +13,11 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONArray
 import org.json.JSONObject
+import org.maplibre.reactnative.components.camera.MapMover
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -280,6 +282,13 @@ class MapModule(private val ctx: ReactApplicationContext) :
     fun renameTrack(id: String, name: String, promise: Promise) = background(promise) { TrackStore.rename(ctx, id, name) }
 
     // ---- misc ---------------------------------------------------------------
+
+    /** Moves the map on screen once; see [MapMover] for the fields and why the library's camera isn't used. */
+    @ReactMethod
+    fun moveCamera(to: ReadableMap) {
+        val activity = currentActivity ?: return
+        activity.runOnUiThread { MapMover.move(activity.window.decorView, to) }
+    }
 
     /** Keeps the screen on while the map is open, if the user wants it. */
     @ReactMethod

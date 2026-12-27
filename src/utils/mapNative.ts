@@ -3,7 +3,7 @@
  * GeoJSON import, file export and track recording (TrackService).
  */
 import { NativeEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native';
-import { MapUnits, Track, TrackPoint, TrackSummary } from '../types/types';
+import { LngLat, MapUnits, Track, TrackPoint, TrackSummary } from '../types/types';
 import { logger } from './logger';
 
 const { MapNative } = NativeModules;
@@ -90,6 +90,16 @@ const toState = (raw: unknown): RecordingState => {
     };
 };
 
+/** Where to move the map: a center, or bounds [w, s, e, n] with padding [top, right, bottom, left] in dp. */
+export interface CameraMove {
+    center?: LngLat;
+    zoom?: number;
+    heading?: number;
+    bounds?: [number, number, number, number];
+    padding?: [number, number, number, number];
+    duration: number;
+}
+
 export const mapNative = {
     available: !!MapNative,
 
@@ -125,6 +135,12 @@ export const mapNative = {
     /** Lets the user save a file; false when cancelled. */
     saveFile: (fileName: string, mimeType: string, content: string): Promise<boolean> =>
         MapNative.saveFile(fileName, mimeType, content),
+
+    /**
+     * Moves the map once. Use this, never the map library's Camera ref: its moves are
+     * repeated by React Native later, pulling the map back (see MapMover.java).
+     */
+    moveCamera: (to: CameraMove) => MapNative?.moveCamera(to),
 
     setKeepAwake: (enabled: boolean) => MapNative?.setKeepAwake(enabled),
 
