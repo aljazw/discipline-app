@@ -140,7 +140,14 @@ export const mapNative = {
      * Moves the map once. Use this, never the map library's Camera ref: its moves are
      * repeated by React Native later, pulling the map back (see MapMover.java).
      */
-    moveCamera: (to: CameraMove) => MapNative?.moveCamera(to),
+    moveCamera: async (to: CameraMove): Promise<boolean> => {
+        try {
+            return !!(await MapNative?.moveCamera(to));
+        } catch (e) {
+            logger.warn('Could not move the map', e);
+            return false;
+        }
+    },
 
     setKeepAwake: (enabled: boolean) => MapNative?.setKeepAwake(enabled),
 

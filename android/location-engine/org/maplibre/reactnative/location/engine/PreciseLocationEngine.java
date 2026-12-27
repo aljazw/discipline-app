@@ -211,10 +211,19 @@ public final class PreciseLocationEngine implements LocationEngine {
         public void onActivityCreated(@NonNull Activity activity, Bundle state) { }
 
         @Override
-        public void onActivityResumed(@NonNull Activity activity) { }
+        public void onActivityResumed(@NonNull Activity activity) {
+            // The map's own screen started before this was listening. Without this, another of the
+            // app's screens opening and closing on top of it would look like the app being hidden.
+            if (started.add(activity)) {
+                visible = true;
+                update();
+            }
+        }
 
         @Override
-        public void onActivityPaused(@NonNull Activity activity) { }
+        public void onActivityPaused(@NonNull Activity activity) {
+            started.add(activity); // paused is still visible until it's stopped
+        }
 
         @Override
         public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle state) { }

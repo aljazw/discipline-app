@@ -283,11 +283,17 @@ class MapModule(private val ctx: ReactApplicationContext) :
 
     // ---- misc ---------------------------------------------------------------
 
-    /** Moves the map on screen once; see [MapMover] for the fields and why the library's camera isn't used. */
+    /** Moves the map on screen once (false: there is no map yet); see [MapMover] for the fields and why the library's camera isn't used. */
     @ReactMethod
-    fun moveCamera(to: ReadableMap) {
-        val activity = currentActivity ?: return
-        activity.runOnUiThread { MapMover.move(activity.window.decorView, to) }
+    fun moveCamera(to: ReadableMap, promise: Promise) {
+        val activity = currentActivity ?: return promise.resolve(false)
+        activity.runOnUiThread {
+            try {
+                promise.resolve(MapMover.move(activity.window.decorView, to))
+            } catch (e: Exception) {
+                promise.reject("move", e.message ?: e.javaClass.simpleName, e)
+            }
+        }
     }
 
     /** Keeps the screen on while the map is open, if the user wants it. */

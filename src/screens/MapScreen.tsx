@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Share, StyleSheet, View } from 'react-native';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -101,6 +101,10 @@ const SAVE_ACCURACY = 50;
 /** Going to your location from further out than this also zooms in. */
 const LOCATE_MIN_ZOOM = 10.5;
 const LOCATE_ZOOM = 14;
+/** How long the locate button looks for a first position before saying there is none. */
+const LOCATE_WAIT_MS = 15_000;
+const NO_POSITION =
+    'Your phone has not given a position yet. Check that Location is turned on; indoors it can take a while. The map goes to you as soon as it is found.';
 /** How often the position dot is redrawn; the library's default is every frame the screen can show. */
 const DOT_FPS = 15;
 /** The newest position already shown. The library hands out its last one again when the map reopens. */
@@ -202,6 +206,7 @@ const MapScreen: React.FC = () => {
     const [error, setError] = useState<string | null>(null);
     const [panelHeight, setPanelHeight] = useState(180);
     const [located, setLocated] = useState(false);
+    const [locating, setLocating] = useState(false);
     const [mapReady, setMapReady] = useState(false);
     const [styleReady, setStyleReady] = useState(false);
     const [filesReady, setFilesReady] = useState(false);
@@ -426,23 +431,42 @@ const MapScreen: React.FC = () => {
             center: pos,
             ...(zoom < LOCATE_MIN_ZOOM ? { zoom: LOCATE_ZOOM } : {}),
             duration: 600,
+        }).then(moved => {
+            if (!moved) {
+                setError('The map could not be moved. Close the map, open it again and retry.');
+            }
         });
     }, []);
 
     const goToMe = () => {
-        if (fix && styleReady) {
+        if (fix) {
             moveTo(fix.pos);
         }
         // No position yet, or an old one from before the app was out of sight: go when a new one comes.
-        goWhenFound.current = !fix || !styleReady || Date.now() - (fix.at ?? 0) > GPS_STALE_MS;
+        goWhenFound.current = !fix || Date.now() - (fix.at ?? 0) > GPS_STALE_MS;
     };
 
     useEffect(() => {
-        if (goWhenFound.current && fix && styleReady && Date.now() - (fix.at ?? 0) <= GPS_STALE_MS) {
+        if (fix) {
+            setLocating(false);
+        }
+        if (goWhenFound.current && fix && Date.now() - (fix.at ?? 0) <= GPS_STALE_MS) {
             goWhenFound.current = false;
             moveTo(fix.pos);
         }
-    }, [fix, styleReady, moveTo]);
+    }, [fix, moveTo]);
+
+    // Pressed before any position is known: the button shows it's looking, and says so if none comes.
+    useEffect(() => {
+        if (!locating) {
+            return;
+        }
+        const id = setTimeout(() => {
+            setLocating(false);
+            setError(NO_POSITION);
+        }, LOCATE_WAIT_MS);
+        return () => clearTimeout(id);
+    }, [locating]);
 
     const onLocate = async () => {
         if (!(await requestLocation())) {
@@ -450,6 +474,7 @@ const MapScreen: React.FC = () => {
             return;
         }
         setLocated(true);
+        setLocating(!fix);
         goToMe();
     };
 
@@ -1262,7 +1287,9 @@ const MapScreen: React.FC = () => {
                         style={styles.stackedBottom}
                     />
                     <MapButton icon="PinAdd" label="Mark my location" onPress={saveHere} style={styles.stackedBottom} />
-                    <MapButton icon="Locate" label="Go to my location" onPress={onLocate} />
+                    <MapButton icon="Locate" label="Go to my location" onPress={onLocate}>
+                        {locating ? <ActivityIndicator size="small" color={colors.accent} /> : undefined}
+                    </MapButton>
                 </View>
                 <View onLayout={e => setPanelHeight(e.nativeEvent.layout.height)}>
                     {drawPanel ??

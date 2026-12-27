@@ -27,7 +27,8 @@ public final class MapMover {
      * @return false when no map is on screen yet.
      */
     public static boolean move(View root, ReadableMap to) {
-        MLRNMapView map = find(root);
+        MLRNMapView map = find(root, true);
+        if (map == null) map = find(root, false);
         if (map == null || map.getMapboxMap() == null) return false;
         CameraStop stop = new CameraStop();
         ReadableArray center = to.hasKey("center") ? to.getArray("center") : null;
@@ -48,12 +49,12 @@ public final class MapMover {
         return true;
     }
 
-    private static MLRNMapView find(View view) {
-        if (view instanceof MLRNMapView) return view.isShown() ? (MLRNMapView) view : null;
+    private static MLRNMapView find(View view, boolean shown) {
+        if (view instanceof MLRNMapView) return !shown || view.isShown() ? (MLRNMapView) view : null;
         if (!(view instanceof ViewGroup)) return null;
         ViewGroup group = (ViewGroup) view;
         for (int i = group.getChildCount() - 1; i >= 0; i--) {
-            MLRNMapView found = find(group.getChildAt(i));
+            MLRNMapView found = find(group.getChildAt(i), shown);
             if (found != null) return found;
         }
         return null;
