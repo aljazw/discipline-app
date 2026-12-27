@@ -13,6 +13,7 @@ import com.disciplineapp.plan.PlanCalls
  *  - DNS VPN: restarted only if it was on AND consent is still granted
  *    (VpnService.prepare returns null when already consented).
  *  - Wake-up alarm and plan calls: alarms don't survive a reboot, so they're armed again.
+ *  - After an update the app is opened again (UpdateReopen).
  *
  * Note: Android will NOT deliver these broadcasts after a manual "Force stop"
  * until the app is opened again — an OS guarantee no ordinary app can bypass
@@ -32,6 +33,7 @@ class BootReceiver : BroadcastReceiver() {
                 }
                 WakeAlarm.schedule(context)
                 PlanCalls.schedule(context)
+                if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) UpdateReopen.run(context)
             }
         }
     }
