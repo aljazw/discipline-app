@@ -16,6 +16,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
 
 import org.maplibre.android.location.engine.LocationEngine;
 import org.maplibre.android.location.engine.LocationEngineCallback;
@@ -31,7 +32,11 @@ import java.util.Set;
  * provider through an old call that Android treats as "balanced power", which
  * need not turn the satellites on: the dot stayed approximate until some other
  * app asked for GPS. This one asks for the satellites itself, and for fused
- * location at high accuracy to fill in until they are found.
+ * location at high accuracy to fill in until they are found (the network, where a
+ * phone has no fused location). It must work at sea with satellites alone.
+ *
+ * Age is counted from when a position arrives, not from the time written in it: some
+ * GPS chips get that clock wrong, and every good position was thrown away as too old.
  *
  * The dot and the screen share one request, and it stops while the app is out
  * of sight (track and survey recording have their own, in TrackService).
@@ -43,8 +48,9 @@ public final class PreciseLocationEngine implements LocationEngine {
     private static final long INTERVAL_MS = 1000;
     /** A last known position older than this isn't shown as where you are. */
     private static final long LAST_KNOWN_MS = 2 * 60_000;
-    /** Positions delivered later than this after being taken are dropped. */
-    private static final long LATE_MS = 15_000;
+    /** Pressing locate settles for a recent position after this long, and gives up after the other. */
+    private static final long RECENT_AFTER_MS = 3_000;
+    private static final long GIVE_UP_MS = 30_000;
 
     private static PreciseLocationEngine instance;
 
@@ -57,15 +63,21 @@ public final class PreciseLocationEngine implements LocationEngine {
     private final LocationManager manager;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<LocationEngineCallback<LocationEngineResult>> callbacks = new LinkedHashSet<>();
-    private final FixPicker picker = new FixPicker();
+    private FixPicker picker = new FixPicker();
     private final Set<Activity> started = new LinkedHashSet<>();
     private boolean visible = true;
     private boolean gpsOn;
-    private boolean quickOn;
+    private boolean fusedOn;
+    private boolean networkOn;
+    /** Positions received since asking, per source; for the message when none can be shown. */
+    private final int[] heard = new int[3];
     private volatile Location last;
+    /** When {@link #last} arrived, ms since boot. */
+    private volatile long lastAt;
 
-    private final LocationListener gps = new Listener(true);
-    private final LocationListener quick = new Listener(false);
+    private final LocationListener gps = new Listener(FixPicker.GPS);
+    private final LocationListener fused = new Listener(FixPicker.FUSED);
+    private final LocationListener network = new Listener(FixPicker.NETWORK);
 
     private PreciseLocationEngine(Context context) {
         this.context = context;
@@ -77,7 +89,11 @@ public final class PreciseLocationEngine implements LocationEngine {
 
     @Override
     public void getLastLocation(@NonNull LocationEngineCallback<LocationEngineResult> callback) {
-        Location best = last;
+        if (last != null && SystemClock.elapsedRealtime() - lastAt < LAST_KNOWN_MS) {
+            callback.onSuccess(LocationEngineResult.create(last));
+            return;
+        }
+        Location best = null;
         for (String provider : new String[] {LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER}) {
             try {
                 Location l = manager.getLastKnownLocation(provider);
@@ -121,27 +137,91 @@ public final class PreciseLocationEngine implements LocationEngine {
     /** Asks Android for positions exactly while someone wants them and the app can be seen. */
     private void update() {
         if (callbacks.isEmpty() || !visible) {
-            if (gpsOn) manager.removeUpdates(gps);
-            if (quickOn) manager.removeUpdates(quick);
-            gpsOn = false;
-            quickOn = false;
+            stopAll();
             return;
         }
         // One that failed (no permission yet) is tried again on the next request.
         if (!gpsOn) gpsOn = attempt("gps", () ->
             manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, INTERVAL_MS, 0f, gps, Looper.getMainLooper()));
-        if (!quickOn) quickOn = attempt("quick", this::requestQuick);
+        if (!fusedOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fusedOn = attempt("fused", this::requestFused);
+        if (!networkOn && !fusedAvailable()) networkOn = attempt("network", () ->
+            manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2 * INTERVAL_MS, 0f, network, Looper.getMainLooper()));
     }
 
-    private void requestQuick() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager.hasProvider(LocationManager.FUSED_PROVIDER)) {
-            LocationRequest request = new LocationRequest.Builder(INTERVAL_MS)
-                .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
-                .build();
-            manager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, request, context.getMainExecutor(), quick);
-        } else {
-            manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5 * INTERVAL_MS, 0f, quick, Looper.getMainLooper());
-        }
+    private boolean fusedAvailable() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && fusedOn && manager.isProviderEnabled(LocationManager.FUSED_PROVIDER);
+    }
+
+    private void stopAll() {
+        if (gpsOn) manager.removeUpdates(gps);
+        if (fusedOn) manager.removeUpdates(fused);
+        if (networkOn) manager.removeUpdates(network);
+        gpsOn = false;
+        fusedOn = false;
+        networkOn = false;
+    }
+
+    /**
+     * Someone pressed the locate button: asks every source afresh, whatever state this was in,
+     * and answers once with the first position (or a recent one, if nothing comes quickly).
+     */
+    void locate(MapLocator.Answer answer) {
+        main.post(() -> {
+            if (last != null && SystemClock.elapsedRealtime() - lastAt < FixPicker.FRESH_MS) {
+                answer.found(last);
+                return;
+            }
+            boolean[] done = {false};
+            LocationEngineCallback<LocationEngineResult> once = new LocationEngineCallback<LocationEngineResult>() {
+                @Override
+                public void onSuccess(LocationEngineResult result) {
+                    Location l = result.getLastLocation();
+                    if (done[0] || l == null) return;
+                    done[0] = true;
+                    removeLocationUpdates(this);
+                    answer.found(l);
+                }
+
+                @Override
+                public void onFailure(@NonNull Exception e) { }
+            };
+            visible = true; // the button was just pressed
+            stopAll();
+            java.util.Arrays.fill(heard, 0);
+            picker = new FixPicker(); // the first position to come is shown, whatever came before
+            callbacks.add(once);
+            update();
+            main.postDelayed(() -> {
+                if (!done[0]) getLastLocation(once);
+            }, RECENT_AFTER_MS);
+            main.postDelayed(() -> {
+                if (done[0]) return;
+                done[0] = true;
+                String why = status();
+                removeLocationUpdates(once);
+                answer.failed(why);
+            }, GIVE_UP_MS);
+        });
+    }
+
+    private String status() {
+        return "gps " + status(LocationManager.GPS_PROVIDER, gpsOn, heard[FixPicker.GPS])
+            + ", fused " + status("fused", fusedOn, heard[FixPicker.FUSED])
+            + ", network " + status(LocationManager.NETWORK_PROVIDER, networkOn, heard[FixPicker.NETWORK]);
+    }
+
+    private String status(String provider, boolean asked, int count) {
+        if (!manager.getAllProviders().contains(provider)) return "missing";
+        if (!manager.isProviderEnabled(provider)) return "off";
+        return asked ? count + " received" : "refused";
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private void requestFused() {
+        LocationRequest request = new LocationRequest.Builder(INTERVAL_MS)
+            .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+            .build();
+        manager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, request, context.getMainExecutor(), fused);
     }
 
     private static boolean attempt(String name, Runnable request) {
@@ -158,26 +238,27 @@ public final class PreciseLocationEngine implements LocationEngine {
         return l.getElapsedRealtimeNanos() / 1_000_000;
     }
 
-    private void onFix(Location location, boolean fromGps) {
-        long at = takenAt(location);
-        if (SystemClock.elapsedRealtime() - at > LATE_MS) return;
+    private void onFix(Location location, int source) {
+        heard[source]++;
+        long at = SystemClock.elapsedRealtime();
         float accuracy = location.hasAccuracy() ? location.getAccuracy() : 1000f;
-        if (!picker.accept(fromGps, accuracy, at)) return;
+        if (!picker.accept(source, accuracy, at)) return;
         last = location;
+        lastAt = at;
         LocationEngineResult result = LocationEngineResult.create(location);
         for (LocationEngineCallback<LocationEngineResult> c : new ArrayList<>(callbacks)) c.onSuccess(result);
     }
 
     private final class Listener implements LocationListener {
-        private final boolean fromGps;
+        private final int source;
 
-        Listener(boolean fromGps) {
-            this.fromGps = fromGps;
+        Listener(int source) {
+            this.source = source;
         }
 
         @Override
         public void onLocationChanged(@NonNull Location location) {
-            onFix(location, fromGps);
+            onFix(location, source);
         }
 
         // Android before 11 calls these and crashes when they're missing.

@@ -101,10 +101,8 @@ const SAVE_ACCURACY = 50;
 /** Going to your location from further out than this also zooms in. */
 const LOCATE_MIN_ZOOM = 10.5;
 const LOCATE_ZOOM = 14;
-/** How long the locate button looks for a first position before saying there is none. */
-const LOCATE_WAIT_MS = 15_000;
 const NO_POSITION =
-    'Your phone has not given a position yet. Check that Location is turned on; indoors it can take a while. The map goes to you as soon as it is found.';
+    'Your phone has not given a position. Check that Location is turned on in the phone’s settings.';
 /** How often the position dot is redrawn; the library's default is every frame the screen can show. */
 const DOT_FPS = 15;
 /** The newest position already shown. The library hands out its last one again when the map reopens. */
@@ -447,26 +445,11 @@ const MapScreen: React.FC = () => {
     };
 
     useEffect(() => {
-        if (fix) {
-            setLocating(false);
-        }
         if (goWhenFound.current && fix && Date.now() - (fix.at ?? 0) <= GPS_STALE_MS) {
             goWhenFound.current = false;
             moveTo(fix.pos);
         }
     }, [fix, moveTo]);
-
-    // Pressed before any position is known: the button shows it's looking, and says so if none comes.
-    useEffect(() => {
-        if (!locating) {
-            return;
-        }
-        const id = setTimeout(() => {
-            setLocating(false);
-            setError(NO_POSITION);
-        }, LOCATE_WAIT_MS);
-        return () => clearTimeout(id);
-    }, [locating]);
 
     const onLocate = async () => {
         if (!(await requestLocation())) {
@@ -474,8 +457,28 @@ const MapScreen: React.FC = () => {
             return;
         }
         setLocated(true);
-        setLocating(!fix);
-        goToMe();
+        if (fix && Date.now() - (fix.at ?? 0) <= GPS_STALE_MS) {
+            moveTo(fix.pos);
+            return;
+        }
+        // Nothing recent: ask the phone directly, and go there unless the map was touched meanwhile.
+        goWhenFound.current = true;
+        setLocating(true);
+        try {
+            const p = await mapNative.locate();
+            const speed = Math.max(0, p.speed);
+            setFix({
+                pos: [p.lon, p.lat],
+                speed,
+                course: speed > MOVING ? p.course : null,
+                accuracy: p.accuracy,
+                at: Date.now(),
+            });
+        } catch (e: any) {
+            setError(`${NO_POSITION} (${e?.message ?? 'unknown'})`);
+        } finally {
+            setLocating(false);
+        }
     };
 
     const resetNorth = () => {

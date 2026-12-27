@@ -136,6 +136,10 @@ export const mapNative = {
     saveFile: (fileName: string, mimeType: string, content: string): Promise<boolean> =>
         MapNative.saveFile(fileName, mimeType, content),
 
+    /** Asks the phone for your position now. Rejects after 30 s with what each source is doing. */
+    locate: async (): Promise<{ lon: number; lat: number; accuracy: number | null; speed: number; course: number }> =>
+        JSON.parse(await MapNative.locate()),
+
     /**
      * Moves the map once. Use this, never the map library's Camera ref: its moves are
      * repeated by React Native later, pulling the map back (see MapMover.java).

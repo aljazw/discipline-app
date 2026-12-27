@@ -2,6 +2,7 @@ package com.disciplineapp.map
 
 import android.app.Activity
 import android.content.Intent
+import android.location.Location
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.WindowManager
@@ -18,6 +19,7 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.reactnative.components.camera.MapMover
+import org.maplibre.reactnative.location.engine.MapLocator
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -282,6 +284,24 @@ class MapModule(private val ctx: ReactApplicationContext) :
     fun renameTrack(id: String, name: String, promise: Promise) = background(promise) { TrackStore.rename(ctx, id, name) }
 
     // ---- misc ---------------------------------------------------------------
+
+    /** Where you are, asked afresh: JSON with lon, lat, accuracy, speed, course; rejects with what each source is doing. */
+    @ReactMethod
+    fun locate(promise: Promise) {
+        MapLocator.locate(ctx, object : MapLocator.Answer {
+            override fun found(location: Location) {
+                promise.resolve(
+                    JSONObject()
+                        .put("lon", location.longitude).put("lat", location.latitude)
+                        .put("accuracy", if (location.hasAccuracy()) location.accuracy.toDouble() else JSONObject.NULL)
+                        .put("speed", location.speed.toDouble()).put("course", location.bearing.toDouble())
+                        .toString(),
+                )
+            }
+
+            override fun failed(why: String) = promise.reject("no_position", why)
+        })
+    }
 
     /** Moves the map on screen once (false: there is no map yet); see [MapMover] for the fields and why the library's camera isn't used. */
     @ReactMethod
