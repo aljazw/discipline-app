@@ -145,3 +145,9 @@ dependencies {
         implementation jscFlavor
     }
 }
+
+// React Native rebuilds the JS only when a .js/.ts file changes. version.json is in it too (Settings
+// shows it), so an Android-only release would keep showing the previous version.
+tasks.matching { it.name.startsWith("createBundle") && it.name.endsWith("JsAndAssets") }.configureEach {
+    inputs.file(rootProject.file("../version.json"))
+}
