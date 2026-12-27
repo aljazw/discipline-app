@@ -132,6 +132,8 @@ export interface Fix {
     accuracy: number | null;
     /** When it arrived, epoch ms. */
     at?: number;
+    /** The last known position, not where you are right now. */
+    old?: boolean;
 }
 
 /** A slim bar along the bottom: the map's tools, and the recording controls while recording. */

@@ -136,8 +136,8 @@ export const mapNative = {
     saveFile: (fileName: string, mimeType: string, content: string): Promise<boolean> =>
         MapNative.saveFile(fileName, mimeType, content),
 
-    /** Asks the phone for your position now. Rejects after 30 s with what each source is doing. */
-    locate: async (): Promise<{ lon: number; lat: number; accuracy: number | null; speed: number; course: number }> =>
+    /** Asks the phone for your position now; ageMs is 0 when live, else it's the last known one. Rejects after 30 s with what each source is doing. */
+    locate: async (): Promise<{ lon: number; lat: number; accuracy: number | null; speed: number; course: number; ageMs: number }> =>
         JSON.parse(await MapNative.locate()),
 
     /**

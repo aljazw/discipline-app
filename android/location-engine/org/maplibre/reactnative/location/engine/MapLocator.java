@@ -7,7 +7,8 @@ import android.location.Location;
 public final class MapLocator {
     /** A position, or why there is none. */
     public interface Answer {
-        void found(Location location);
+        /** [ageMs]: 0 for a live position, else how old the last known one is. */
+        void found(Location location, long ageMs);
         void failed(String why);
     }
 

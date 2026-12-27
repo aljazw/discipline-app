@@ -285,14 +285,15 @@ class MapModule(private val ctx: ReactApplicationContext) :
 
     // ---- misc ---------------------------------------------------------------
 
-    /** Where you are, asked afresh: JSON with lon, lat, accuracy, speed, course; rejects with what each source is doing. */
+    /** Where you are, asked afresh: JSON with lon, lat, accuracy, speed, course, ageMs; rejects with what each source is doing. */
     @ReactMethod
     fun locate(promise: Promise) {
         MapLocator.locate(ctx, object : MapLocator.Answer {
-            override fun found(location: Location) {
+            override fun found(location: Location, ageMs: Long) {
                 promise.resolve(
                     JSONObject()
                         .put("lon", location.longitude).put("lat", location.latitude)
+                        .put("ageMs", ageMs)
                         .put("accuracy", if (location.hasAccuracy()) location.accuracy.toDouble() else JSONObject.NULL)
                         .put("speed", location.speed.toDouble()).put("course", location.bearing.toDouble())
                         .toString(),

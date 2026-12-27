@@ -48,9 +48,11 @@ public final class PreciseLocationEngine implements LocationEngine {
     private static final long INTERVAL_MS = 1000;
     /** A last known position older than this isn't shown as where you are. */
     private static final long LAST_KNOWN_MS = 2 * 60_000;
-    /** Pressing locate settles for a recent position after this long, and gives up after the other. */
-    private static final long RECENT_AFTER_MS = 3_000;
+    /** Pressing locate settles for the last known position after this long, and gives up after the other. */
+    private static final long LAST_KNOWN_AFTER_MS = 1_000;
     private static final long GIVE_UP_MS = 30_000;
+    /** Without a single position for this long, pressing locate asks again from scratch. */
+    private static final long RESTART_MS = 120_000;
 
     private static PreciseLocationEngine instance;
 
@@ -74,6 +76,8 @@ public final class PreciseLocationEngine implements LocationEngine {
     private volatile Location last;
     /** When {@link #last} arrived, ms since boot. */
     private volatile long lastAt;
+    /** When the satellites were last asked for, ms since boot. */
+    private long askedAt;
 
     private final LocationListener gps = new Listener(FixPicker.GPS);
     private final LocationListener fused = new Listener(FixPicker.FUSED);
@@ -93,7 +97,17 @@ public final class PreciseLocationEngine implements LocationEngine {
             callback.onSuccess(LocationEngineResult.create(last));
             return;
         }
-        Location best = null;
+        Location best = lastKnown();
+        if (best != null && age(best) < LAST_KNOWN_MS) {
+            callback.onSuccess(LocationEngineResult.create(best));
+        } else {
+            callback.onFailure(new Exception("No recent position"));
+        }
+    }
+
+    /** The newest position this or any other app got, however old; null when there is none. */
+    private Location lastKnown() {
+        Location best = last;
         for (String provider : new String[] {LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER}) {
             try {
                 Location l = manager.getLastKnownLocation(provider);
@@ -102,11 +116,11 @@ public final class PreciseLocationEngine implements LocationEngine {
                 Log.d(TAG, "no last position from " + provider);
             }
         }
-        if (best != null && SystemClock.elapsedRealtime() - takenAt(best) < LAST_KNOWN_MS) {
-            callback.onSuccess(LocationEngineResult.create(best));
-        } else {
-            callback.onFailure(new Exception("No recent position"));
-        }
+        return best;
+    }
+
+    private static long age(Location l) {
+        return SystemClock.elapsedRealtime() - takenAt(l);
     }
 
     @Override
@@ -141,6 +155,10 @@ public final class PreciseLocationEngine implements LocationEngine {
             return;
         }
         // One that failed (no permission yet) is tried again on the next request.
+        if (!gpsOn) {
+            askedAt = SystemClock.elapsedRealtime();
+            java.util.Arrays.fill(heard, 0);
+        }
         if (!gpsOn) gpsOn = attempt("gps", () ->
             manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, INTERVAL_MS, 0f, gps, Looper.getMainLooper()));
         if (!fusedOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fusedOn = attempt("fused", this::requestFused);
@@ -162,13 +180,14 @@ public final class PreciseLocationEngine implements LocationEngine {
     }
 
     /**
-     * Someone pressed the locate button: asks every source afresh, whatever state this was in,
-     * and answers once with the first position (or a recent one, if nothing comes quickly).
+     * Someone pressed the locate button: makes sure every source is being asked,
+     * and answers once with the first position, or the last known one if nothing comes quickly
+     * (indoors, say). The search goes on for as long as the map wants positions.
      */
     void locate(MapLocator.Answer answer) {
         main.post(() -> {
             if (last != null && SystemClock.elapsedRealtime() - lastAt < FixPicker.FRESH_MS) {
-                answer.found(last);
+                answer.found(last, 0);
                 return;
             }
             boolean[] done = {false};
@@ -179,21 +198,32 @@ public final class PreciseLocationEngine implements LocationEngine {
                     if (done[0] || l == null) return;
                     done[0] = true;
                     removeLocationUpdates(this);
-                    answer.found(l);
+                    answer.found(l, 0);
                 }
 
                 @Override
                 public void onFailure(@NonNull Exception e) { }
             };
             visible = true; // the button was just pressed
-            stopAll();
-            java.util.Arrays.fill(heard, 0);
+            // Starting over helps a request that went dead, but pressing again and again must not
+            // keep throwing away a satellite search that is still under way.
+            if (SystemClock.elapsedRealtime() - Math.max(askedAt, lastAt) > RESTART_MS) stopAll();
             picker = new FixPicker(); // the first position to come is shown, whatever came before
             callbacks.add(once);
             update();
             main.postDelayed(() -> {
-                if (!done[0]) getLastLocation(once);
-            }, RECENT_AFTER_MS);
+                Location old = done[0] ? null : lastKnown();
+                if (old == null) return;
+                done[0] = true;
+                removeLocationUpdates(once);
+                LocationEngineResult result = LocationEngineResult.create(old);
+                for (LocationEngineCallback<LocationEngineResult> c : new ArrayList<>(callbacks)) {
+                    // The dot and its circle go there. The screen gets it below with its age: through
+                    // the library it would look like a live position.
+                    if (c != once && !(c instanceof org.maplibre.reactnative.location.LocationManager)) c.onSuccess(result);
+                }
+                answer.found(old, Math.max(1, old == last ? SystemClock.elapsedRealtime() - lastAt : age(old)));
+            }, LAST_KNOWN_AFTER_MS);
             main.postDelayed(() -> {
                 if (done[0]) return;
                 done[0] = true;

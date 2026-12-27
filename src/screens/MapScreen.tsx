@@ -101,6 +101,12 @@ const SAVE_ACCURACY = 50;
 /** Going to your location from further out than this also zooms in. */
 const LOCATE_MIN_ZOOM = 10.5;
 const LOCATE_ZOOM = 14;
+/** "14:32", with the date when it isn't today. */
+const whenText = (at: number) => {
+    const d = new Date(at);
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString()} ${time}`;
+};
 const NO_POSITION =
     'Your phone has not given a position. Check that Location is turned on in the phone’s settings.';
 /** How often the position dot is redrawn; the library's default is every frame the screen can show. */
@@ -466,14 +472,21 @@ const MapScreen: React.FC = () => {
         setLocating(true);
         try {
             const p = await mapNative.locate();
-            const speed = Math.max(0, p.speed);
+            const old = p.ageMs > 0;
+            const speed = old ? 0 : Math.max(0, p.speed);
+            const pos: LngLat = [p.lon, p.lat];
             setFix({
-                pos: [p.lon, p.lat],
+                pos,
                 speed,
                 course: speed > MOVING ? p.course : null,
                 accuracy: p.accuracy,
-                at: Date.now(),
+                at: Date.now() - p.ageMs,
+                old,
             });
+            if (goWhenFound.current) {
+                goWhenFound.current = false;
+                moveTo(pos);
+            }
         } catch (e: any) {
             setError(`${NO_POSITION} (${e?.message ?? 'unknown'})`);
         } finally {
@@ -575,7 +588,8 @@ const MapScreen: React.FC = () => {
 
     // Move to the next leg as points are reached, and buzz on approach and arrival.
     useEffect(() => {
-        if (!nav || !fix) {
+        // The last known position isn't progress along the route.
+        if (!nav || !fix || fix.old) {
             return;
         }
         if (nav.kind === 'route') {
@@ -1294,6 +1308,11 @@ const MapScreen: React.FC = () => {
                         {locating ? <ActivityIndicator size="small" color={colors.accent} /> : undefined}
                     </MapButton>
                 </View>
+                {fix?.old && (
+                    <View style={[styles.oldFix, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                        <ThemedText size="small">Last known position, from {whenText(fix.at ?? 0)}. Looking for GPS…</ThemedText>
+                    </View>
+                )}
                 <View onLayout={e => setPanelHeight(e.nativeEvent.layout.height)}>
                     {drawPanel ??
                         selectionPanel ??
@@ -1447,6 +1466,14 @@ const styles = StyleSheet.create({
     topMiddle: {
         flex: 1,
         marginHorizontal: spacing.sm,
+    },
+    oldFix: {
+        alignSelf: 'center',
+        marginBottom: spacing.sm,
+        paddingHorizontal: spacing.md,
+        paddingVertical: spacing.sm,
+        borderRadius: 12,
+        borderWidth: 1,
     },
     stackedBottom: {
         marginBottom: spacing.sm,
