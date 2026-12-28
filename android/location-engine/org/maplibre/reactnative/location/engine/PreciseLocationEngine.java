@@ -124,7 +124,7 @@ public final class PreciseLocationEngine implements LocationEngine {
             try {
                 Location l = manager.getLastKnownLocation(provider);
                 if (l != null && (best == null || takenAt(l) > takenAt(best))) best = l;
-            } catch (SecurityException | IllegalArgumentException e) {
+            } catch (RuntimeException e) {
                 Log.d(TAG, "no last position from " + provider);
             }
         }
@@ -213,7 +213,7 @@ public final class PreciseLocationEngine implements LocationEngine {
         if (networkOn) manager.removeUpdates(network);
         if (googleOn) google.stop();
         if (gpsOn) {
-            manager.unregisterGnssStatusCallback(sky);
+            attempt("stop satellites", () -> manager.unregisterGnssStatusCallback(sky));
             MapLog.add(context, "stopped looking: " + status());
         }
         googleOn = false;
@@ -311,12 +311,13 @@ public final class PreciseLocationEngine implements LocationEngine {
         manager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, request, context.getMainExecutor(), fused);
     }
 
-    private static boolean attempt(String name, Runnable request) {
+    /** Some phones, older ones above all, refuse a request in their own way: do without that source, never crash. */
+    private boolean attempt(String name, Runnable request) {
         try {
             request.run();
             return true;
-        } catch (SecurityException | IllegalArgumentException e) {
-            Log.w(TAG, name + " location unavailable", e);
+        } catch (RuntimeException | LinkageError e) {
+            MapLog.add(context, name + " location unavailable: " + e);
             return false;
         }
     }

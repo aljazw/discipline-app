@@ -86,6 +86,15 @@
 
         <activity android:name=".BlockedPageActivity" />
 
+        <!-- What went wrong after a crash, ready to share; in its own process, as the app's is gone -->
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:process=":crash"
+            android:excludeFromRecents="true"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
         <activity android:name=".OpenAccessibilityActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"

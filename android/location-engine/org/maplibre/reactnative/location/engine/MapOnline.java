@@ -33,6 +33,7 @@ public final class MapOnline {
         MapLibre.setConnected(true);
         set = true;
         // Online maps looked at with internet stay on the phone; the default 50 MB is soon overwritten.
+        MapLog.add(app, "preparing offline maps");
         OfflineManager.getInstance(app).setMaximumAmbientCacheSize(CACHE_BYTES, null);
         ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
         online = cm.getActiveNetwork() != null;

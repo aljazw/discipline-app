@@ -1,6 +1,6 @@
 import { APP_NAME } from '../constants/brand';
 import { APP_VERSION } from '../constants/version';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
 import React, { useCallback, useState } from 'react';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import BackButton from '../components/BackButton';
@@ -166,6 +166,14 @@ const SettingsScreen: React.FC = () => {
         const current = status.upstream && isDnsHostname(status.upstream) ? status.upstream : '';
         setHostDraft(current || status.privateDnsHost || '');
         setDialog({ kind: 'upstream' });
+    };
+
+    const shareReport = async () => {
+        try {
+            await Share.share({ message: (await mapNative.readLog()).slice(-60_000), title: 'Problem report' });
+        } catch (error) {
+            setDialog({ kind: 'error', title: 'Couldn’t share the report', text: errorText(error) });
+        }
     };
 
     // ---- Backup ------------------------------------------------------------
@@ -574,6 +582,12 @@ const SettingsScreen: React.FC = () => {
                             {APP_VERSION}
                         </ThemedText>
                     </ListRow>
+                    <ListRow
+                        icon="Share"
+                        title="Share problem report"
+                        description="What the app and map did, and any crash. No positions."
+                        onPress={shareReport}
+                    />
                 </ListGroup>
 
                 <ThemedText size="tiny" color="muted" align="center" style={styles.footer}>
