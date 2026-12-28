@@ -25,6 +25,8 @@ apply plugin: "com.facebook.react.rootproject"
 subprojects { p ->
     if (p.name == "maplibre_maplibre-react-native") {
         p.plugins.withId("com.android.library") {
+            // GoogleLocation: the location service most other apps use, beside the phone's own GPS.
+            p.dependencies.add("implementation", "com.google.android.gms:play-services-location:21.3.0")
             p.extensions.getByName("androidComponents").finalizeDsl { ext ->
                 ext.sourceSets.getByName("main").java.setSrcDirs([p.file("src/main/java"), rootProject.file("location-engine")])
             }

@@ -19,6 +19,7 @@ import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
+import org.maplibre.reactnative.location.engine.MapLog
 
 /**
  * A tiny HTTP server on 127.0.0.1 that serves MBTiles tiles to the map:
@@ -102,6 +103,7 @@ object TileServer {
                     Log.w(TAG, "tile failed: $path", e)
                     notFound()
                 }
+                count(status.startsWith("200"))
                 output.write(
                     ("HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
                         "Cache-Control: no-store\r\nConnection: keep-alive\r\n\r\n").toByteArray(Charsets.US_ASCII),
@@ -113,6 +115,20 @@ object TileServer {
         } catch (e: Throwable) {
             Log.d(TAG, "connection ended: ${e.message}")
         }
+    }
+
+    private var served = 0
+    private var missing = 0
+    private var loggedAt = 0L
+
+    /** Notes in the problem report, at most once a minute, that the chart is being drawn. */
+    @Synchronized
+    private fun count(ok: Boolean) {
+        if (ok) served++ else missing++
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (loggedAt != 0L && now - loggedAt < 60_000) return
+        loggedAt = now
+        MapLog.add(appContext, "chart tiles so far: $served shown, $missing missing")
     }
 
     private fun respond(rawPath: String): Triple<String, String, ByteArray> {

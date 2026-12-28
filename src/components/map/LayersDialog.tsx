@@ -37,7 +37,8 @@ const LayersDialog: React.FC<{
     onRemoveOnline: (map: OnlineMap) => void;
     importing: ImportProgress | null;
     onCancelImport: () => void;
-}> = ({ visible, onClose, prefs, files, onChange, onAddFile, onAddOnline, onRemoveOnline, importing, onCancelImport }) => {
+    onReport: () => void;
+}> = ({ visible, onClose, prefs, files, onChange, onAddFile, onAddOnline, onRemoveOnline, importing, onCancelImport, onReport }) => {
     const { colors } = useTheme().theme;
     const set = (patch: Partial<MapPrefs>) => onChange({ ...prefs, ...patch });
 
@@ -173,6 +174,7 @@ const LayersDialog: React.FC<{
                     onChange={coords => set({ coords })}
                     style={styles.segment}
                 />
+                <Button label="Share problem report" variant="ghost" compact onPress={onReport} style={styles.segment} />
             </ScrollView>
             <Button label="Done" variant="secondary" onPress={onClose} style={styles.done} />
         </ModalPanel>

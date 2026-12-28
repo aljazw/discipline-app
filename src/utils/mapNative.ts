@@ -106,6 +106,13 @@ export const mapNative = {
     /** Base URL of the on-phone tile server for MBTiles, e.g. "http://127.0.0.1:41234". */
     serverUrl: (): Promise<string> => MapNative.serverUrl(),
 
+    /** Whether the phone has a network; online maps can't load without. */
+    isOnline: async (): Promise<boolean> => !!(await MapNative?.isOnline()),
+
+    /** A line for the problem report the user can share. Never put a position in it. */
+    log: (message: string) => MapNative?.log(message),
+    readLog: (): Promise<string> => MapNative.readLog(),
+
     listMaps: async (): Promise<MapFile[]> => json<MapFile[]>(await MapNative.listMaps(), []),
 
     mapsFolder: (): Promise<string> => MapNative.mapsFolder(),

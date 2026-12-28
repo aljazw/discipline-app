@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, Share, StyleSheet, View } from 'react-native';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -457,7 +457,18 @@ const MapScreen: React.FC = () => {
         }
     }, [fix, moveTo]);
 
+    /** Counts presses, so an answer to a search the user stopped is ignored. */
+    const search = useRef(0);
+
     const onLocate = async () => {
+        if (locating) {
+            // Pressed again while looking: stop.
+            search.current++;
+            goWhenFound.current = false;
+            setLocating(false);
+            return;
+        }
+        const mine = ++search.current;
         if (!(await requestLocation())) {
             setError('Allow location access to see where you are on the map.');
             return;
@@ -472,6 +483,9 @@ const MapScreen: React.FC = () => {
         setLocating(true);
         try {
             const p = await mapNative.locate();
+            if (mine !== search.current) {
+                return;
+            }
             const old = p.ageMs > 0;
             const speed = old ? 0 : Math.max(0, p.speed);
             const pos: LngLat = [p.lon, p.lat];
@@ -488,9 +502,13 @@ const MapScreen: React.FC = () => {
                 moveTo(pos);
             }
         } catch (e: any) {
-            setError(`${NO_POSITION} (${e?.message ?? 'unknown'})`);
+            if (mine === search.current) {
+                setError(`${NO_POSITION} (${e?.message ?? 'unknown'})`);
+            }
         } finally {
-            setLocating(false);
+            if (mine === search.current) {
+                setLocating(false);
+            }
         }
     };
 
@@ -628,14 +646,18 @@ const MapScreen: React.FC = () => {
             return;
         }
         setLocated(true);
-        await notifee.requestPermission().catch(() => undefined);
+        mapNative.log('record pressed');
         try {
             recording.setState(await mapNative.startTrack(trackName(), prefs?.units ?? 'metric'));
             haptics.success();
         } catch (e: any) {
+            mapNative.log(`recording did not start: ${e?.message}`);
             setError(e?.message ?? 'Could not start recording.');
         }
         recording.refresh();
+        // For the live notification. Asked after starting: a prompt that is hidden or never
+        // answers used to hold up the recording, and the button seemed dead.
+        notifee.requestPermission().catch(() => undefined);
     };
 
     const pauseResume = async () => {
@@ -922,6 +944,35 @@ const MapScreen: React.FC = () => {
         () => (base ? buildStyle(base, { serverUrl, seamarks, dark: isDarkMode }) : undefined),
         [base, serverUrl, seamarks, isDarkMode],
     );
+
+    /** An online map is showing and the phone has no internet: say so instead of a blank map. */
+    const [offline, setOffline] = useState(false);
+    const baseKind = base?.kind;
+    useFocusEffect(
+        useCallback(() => {
+            if (baseKind !== 'online') {
+                setOffline(false);
+                return;
+            }
+            const check = () => mapNative.isOnline().then(on => setOffline(!on)).catch(() => undefined);
+            check();
+            const id = setInterval(check, 5000);
+            return () => clearInterval(id);
+        }, [baseKind]),
+    );
+    useEffect(() => {
+        if (baseKey) {
+            mapNative.log(`map shown: ${baseKey.startsWith('file:') ? 'chart file' : baseKey}`);
+        }
+    }, [baseKey]);
+
+    const shareReport = async () => {
+        try {
+            await Share.share({ message: (await mapNative.readLog()).slice(-60_000), title: 'Map problem report' });
+        } catch (e: any) {
+            setError(e?.message ?? 'The report could not be shared.');
+        }
+    };
 
     /** A map file has no tiles below its lowest zoom, so don't let the camera go there. */
     const fileMap = base?.kind === 'file' ? base.file : null;
@@ -1304,10 +1355,22 @@ const MapScreen: React.FC = () => {
                         style={styles.stackedBottom}
                     />
                     <MapButton icon="PinAdd" label="Mark my location" onPress={saveHere} style={styles.stackedBottom} />
-                    <MapButton icon="Locate" label="Go to my location" onPress={onLocate}>
+                    <MapButton icon="Locate" label={locating ? 'Stop looking for my location' : 'Go to my location'} onPress={onLocate}>
                         {locating ? <ActivityIndicator size="small" color={colors.accent} /> : undefined}
                     </MapButton>
                 </View>
+                {offline && (
+                    <Pressable
+                        onPress={() => (files.length ? savePrefs({ ...prefs, base: fileBaseId(files[0]) }) : setLayersOpen(true))}
+                        accessibilityRole="button"
+                        style={[styles.oldFix, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                        <ThemedText size="small">
+                            {files.length
+                                ? `No internet for this map. Tap to show ${files[0].name}`
+                                : 'No internet for this map. Add a map file to use offline.'}
+                        </ThemedText>
+                    </Pressable>
+                )}
                 {fix?.old && (
                     <View style={[styles.oldFix, { backgroundColor: colors.card, borderColor: colors.border }]}>
                         <ThemedText size="small">Last known position, from {whenText(fix.at ?? 0)}. Looking for GPS…</ThemedText>
@@ -1359,6 +1422,7 @@ const MapScreen: React.FC = () => {
                 onRemoveOnline={removeOnlineMap}
                 importing={importing}
                 onCancelImport={() => mapNative.cancelImport()}
+                onReport={shareReport}
             />
 
             <MarkEditor

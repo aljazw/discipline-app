@@ -167,7 +167,8 @@ object SurveySession {
                 !gpsEnabled(context) -> "off"
                 rec.gpsLost -> "lost"
                 fix == null || fixAge!! > SurveyRecord.SIGNAL_LOST_MS -> "waiting"
-                fix.provider != null && fix.provider != LocationManager.GPS_PROVIDER -> "rough"
+                fix.provider != null && fix.provider != LocationManager.GPS_PROVIDER &&
+                    (fix.accuracy ?: Double.MAX_VALUE) > WEAK_ACCURACY -> "rough"
                 (fix.accuracy ?: 0.0) > WEAK_ACCURACY -> "weak"
                 else -> "ok"
             }

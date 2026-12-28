@@ -20,6 +20,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.reactnative.components.camera.MapMover
 import org.maplibre.reactnative.location.engine.MapLocator
+import org.maplibre.reactnative.location.engine.MapLog
+import org.maplibre.reactnative.location.engine.MapOnline
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -50,7 +52,24 @@ class MapModule(private val ctx: ReactApplicationContext) :
     // ---- map files ----------------------------------------------------------
 
     @ReactMethod
-    fun serverUrl(promise: Promise) = respond(promise) { TileServer.baseUrl(ctx) }
+    fun serverUrl(promise: Promise) = ctx.runOnUiQueueThread {
+        // Before the first map file shows, or it would stay blank without internet.
+        runCatching { MapOnline.keepLoading(ctx) }.onFailure { MapLog.add(ctx, "offline maps not prepared: $it") }
+        background(promise) { TileServer.baseUrl(ctx) }
+    }
+
+    /** Whether the phone has a network; online maps can't load without. */
+    @ReactMethod
+    fun isOnline(promise: Promise) = promise.resolve(MapOnline.isOnline())
+
+    /** Adds a line to the problem report (never a position), and reads it all. */
+    @ReactMethod
+    fun log(message: String) = MapLog.add(ctx, message)
+
+    @ReactMethod
+    fun readLog(promise: Promise) = background(promise) {
+        "Android ${android.os.Build.VERSION.RELEASE}, ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n" + MapLog.read(ctx)
+    }
 
     @ReactMethod
     fun listMaps(promise: Promise) = background(promise) { MapFiles.list(ctx).toString() }

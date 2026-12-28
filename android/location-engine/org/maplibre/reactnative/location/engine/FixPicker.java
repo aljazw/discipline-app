@@ -14,6 +14,7 @@ public final class FixPicker {
     static final int GPS = 0;
     static final int FUSED = 1;
     static final int NETWORK = 2;
+    static final int GOOGLE = 3;
 
     private boolean any;
     private int lastSource;

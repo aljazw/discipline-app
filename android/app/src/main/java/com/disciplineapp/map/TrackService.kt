@@ -25,6 +25,8 @@ import com.disciplineapp.survey.SurveyAction
 import com.disciplineapp.survey.SurveySession
 import org.json.JSONArray
 import org.json.JSONObject
+import org.maplibre.reactnative.location.engine.GoogleLocation
+import org.maplibre.reactnative.location.engine.MapLog
 import java.io.File
 
 /**
@@ -116,6 +118,12 @@ class TrackService : Service(), LocationListener {
         }
         // A satellite cold start can take minutes. Android's fused (or network) location
         // gives a rough position within seconds meanwhile; GPS fixes win once they come.
+        // Google's is what other apps use; it also has a position when the phone's own GPS stays silent.
+        if (google.start()) {
+            listening = true
+            MapLog.add(this, "recording: listening to gps and google")
+            return
+        }
         val quick = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.hasProvider(LocationManager.FUSED_PROVIDER)) {
             LocationManager.FUSED_PROVIDER
         } else {
@@ -127,13 +135,16 @@ class TrackService : Service(), LocationListener {
         } catch (e: Exception) {
             android.util.Log.w("TrackService", "$quick location unavailable", e)
         }
+        MapLog.add(this, "recording: listening to gps and $quick")
     }
 
     private var lastGpsFix = 0L
+    private val google by lazy { GoogleLocation(this) { onLocationChanged(it) } }
 
     private fun stopListening() {
         if (!listening) return
         runCatching { getSystemService(LocationManager::class.java).removeUpdates(this) }
+        google.stop()
         listening = false
     }
 

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.PendingIntent;
 import android.content.Context;
+import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -46,6 +47,8 @@ import java.util.Set;
 public final class PreciseLocationEngine implements LocationEngine {
     private static final String TAG = "PreciseLocationEngine";
     private static final long INTERVAL_MS = 1000;
+    /** Names of the FixPicker sources. */
+    private static final String[] SOURCES = {"gps", "fused", "network", "google"};
     /** A last known position older than this isn't shown as where you are. */
     private static final long LAST_KNOWN_MS = 2 * 60_000;
     /** Pressing locate settles for the last known position after this long, and gives up after the other. */
@@ -71,8 +74,14 @@ public final class PreciseLocationEngine implements LocationEngine {
     private boolean gpsOn;
     private boolean fusedOn;
     private boolean networkOn;
+    private boolean googleOn;
+    private final GoogleLocation google;
+    /** Satellites the phone hears, and how many it uses for the position. */
+    private int satellites;
+    private int satellitesUsed;
+    private long satellitesLoggedAt;
     /** Positions received since asking, per source; for the message when none can be shown. */
-    private final int[] heard = new int[3];
+    private final int[] heard = new int[4];
     private volatile Location last;
     /** When {@link #last} arrived, ms since boot. */
     private volatile long lastAt;
@@ -86,6 +95,7 @@ public final class PreciseLocationEngine implements LocationEngine {
     private PreciseLocationEngine(Context context) {
         this.context = context;
         manager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+        google = new GoogleLocation(context, l -> onFix(l, FixPicker.GOOGLE));
         if (context instanceof Application) {
             ((Application) context).registerActivityLifecycleCallbacks(new Visibility());
         }
@@ -158,13 +168,38 @@ public final class PreciseLocationEngine implements LocationEngine {
         if (!gpsOn) {
             askedAt = SystemClock.elapsedRealtime();
             java.util.Arrays.fill(heard, 0);
+            satellites = 0;
+            satellitesUsed = 0;
+            attempt("satellites", () -> manager.registerGnssStatusCallback(sky, main));
         }
+        boolean starting = !gpsOn;
         if (!gpsOn) gpsOn = attempt("gps", () ->
             manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, INTERVAL_MS, 0f, gps, Looper.getMainLooper()));
-        if (!fusedOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fusedOn = attempt("fused", this::requestFused);
-        if (!networkOn && !fusedAvailable()) networkOn = attempt("network", () ->
+        if (!googleOn) googleOn = google.start();
+        if (!googleOn && !fusedOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fusedOn = attempt("fused", this::requestFused);
+        if (!networkOn && !googleOn && !fusedAvailable()) networkOn = attempt("network", () ->
             manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2 * INTERVAL_MS, 0f, network, Looper.getMainLooper()));
+        if (starting) MapLog.add(context, "looking for position: " + status());
     }
+
+    private final GnssStatus.Callback sky = new GnssStatus.Callback() {
+        @Override
+        public void onSatelliteStatusChanged(@NonNull GnssStatus status) {
+            int used = 0;
+            for (int i = 0; i < status.getSatelliteCount(); i++) if (status.usedInFix(i)) used++;
+            satellites = status.getSatelliteCount();
+            satellitesUsed = used;
+            long now = SystemClock.elapsedRealtime();
+            if (now - satellitesLoggedAt < 60_000) return;
+            satellitesLoggedAt = now;
+            MapLog.add(context, status());
+        }
+
+        @Override
+        public void onFirstFix(int ms) {
+            MapLog.add(context, "satellites found the position after " + ms / 1000 + " s");
+        }
+    };
 
     private boolean fusedAvailable() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && fusedOn && manager.isProviderEnabled(LocationManager.FUSED_PROVIDER);
@@ -174,6 +209,12 @@ public final class PreciseLocationEngine implements LocationEngine {
         if (gpsOn) manager.removeUpdates(gps);
         if (fusedOn) manager.removeUpdates(fused);
         if (networkOn) manager.removeUpdates(network);
+        if (googleOn) google.stop();
+        if (gpsOn) {
+            manager.unregisterGnssStatusCallback(sky);
+            MapLog.add(context, "stopped looking: " + status());
+        }
+        googleOn = false;
         gpsOn = false;
         fusedOn = false;
         networkOn = false;
@@ -205,6 +246,8 @@ public final class PreciseLocationEngine implements LocationEngine {
                 public void onFailure(@NonNull Exception e) { }
             };
             visible = true; // the button was just pressed
+            Location[] googleLast = {null};
+            google.last(l -> googleLast[0] = l);
             // Starting over helps a request that went dead, but pressing again and again must not
             // keep throwing away a satellite search that is still under way.
             if (SystemClock.elapsedRealtime() - Math.max(askedAt, lastAt) > RESTART_MS) stopAll();
@@ -213,6 +256,7 @@ public final class PreciseLocationEngine implements LocationEngine {
             update();
             main.postDelayed(() -> {
                 Location old = done[0] ? null : lastKnown();
+                if (!done[0] && googleLast[0] != null && (old == null || takenAt(googleLast[0]) > takenAt(old))) old = googleLast[0];
                 if (old == null) return;
                 done[0] = true;
                 removeLocationUpdates(once);
@@ -222,6 +266,7 @@ public final class PreciseLocationEngine implements LocationEngine {
                     // the library it would look like a live position.
                     if (c != once && !(c instanceof org.maplibre.reactnative.location.LocationManager)) c.onSuccess(result);
                 }
+                MapLog.add(context, "locate: showing the last known position; " + status());
                 answer.found(old, Math.max(1, old == last ? SystemClock.elapsedRealtime() - lastAt : age(old)));
             }, LAST_KNOWN_AFTER_MS);
             main.postDelayed(() -> {
@@ -229,21 +274,23 @@ public final class PreciseLocationEngine implements LocationEngine {
                 done[0] = true;
                 String why = status();
                 removeLocationUpdates(once);
+                MapLog.add(context, "locate: nothing found; " + why);
                 answer.failed(why);
             }, GIVE_UP_MS);
         });
     }
 
     private String status() {
-        return "gps " + status(LocationManager.GPS_PROVIDER, gpsOn, heard[FixPicker.GPS])
+        return satellites + " satellites heard, " + satellitesUsed + " used; gps " + status(LocationManager.GPS_PROVIDER, gpsOn, heard[FixPicker.GPS])
             + ", fused " + status("fused", fusedOn, heard[FixPicker.FUSED])
+            + ", google " + (googleOn ? heard[FixPicker.GOOGLE] + " received" : "missing")
             + ", network " + status(LocationManager.NETWORK_PROVIDER, networkOn, heard[FixPicker.NETWORK]);
     }
 
     private String status(String provider, boolean asked, int count) {
         if (!manager.getAllProviders().contains(provider)) return "missing";
         if (!manager.isProviderEnabled(provider)) return "off";
-        return asked ? count + " received" : "refused";
+        return asked ? count + " received" : "not used";
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
@@ -269,7 +316,10 @@ public final class PreciseLocationEngine implements LocationEngine {
     }
 
     private void onFix(Location location, int source) {
-        heard[source]++;
+        if (heard[source]++ == 0) {
+            MapLog.add(context, "first position from " + SOURCES[source] + " after "
+                + (SystemClock.elapsedRealtime() - askedAt) / 1000 + " s, accurate to " + Math.round(location.getAccuracy()) + " m");
+        }
         long at = SystemClock.elapsedRealtime();
         float accuracy = location.hasAccuracy() ? location.getAccuracy() : 1000f;
         if (!picker.accept(source, accuracy, at)) return;
