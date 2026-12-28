@@ -13,6 +13,7 @@ import com.facebook.react.soloader.OpenSourceMergedSoMapping
 import com.facebook.soloader.SoLoader
 
 import com.disciplineapp.modules.AppPackage
+import org.maplibre.reactnative.location.engine.MapLog
 
 class MainApplication : Application(), ReactApplication {
 
@@ -37,6 +38,12 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    // A crash goes into the problem report (Map layers), then is handled as usual.
+    val usual = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+      MapLog.crash(this, error)
+      usual?.uncaughtException(thread, error)
+    }
     SoLoader.init(this, OpenSourceMergedSoMapping)
     if (BuildConfig.IS_NEW_ARCHITECTURE_ENABLED) {
       // If you opted-in for the New Architecture, we load the native entry point for this app.

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Pressable, Share, StyleSheet, View } from 'react-native';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -646,9 +646,9 @@ const MapScreen: React.FC = () => {
             return;
         }
         setLocated(true);
-        mapNative.log('record pressed');
         try {
             recording.setState(await mapNative.startTrack(trackName(), prefs?.units ?? 'metric'));
+            mapNative.log('recording started');
             haptics.success();
         } catch (e: any) {
             mapNative.log(`recording did not start: ${e?.message}`);
@@ -686,6 +686,7 @@ const MapScreen: React.FC = () => {
 
     const onMapPress = (feature: GeoJSON.Feature) => {
         const coords = (feature.geometry as GeoJSON.Point | undefined)?.coordinates as LngLat | undefined;
+        mapNative.log(`map tapped, mode ${mode}`);
         if (mode === 'mark') {
             if (coords) {
                 haptics.tap();
@@ -719,8 +720,12 @@ const MapScreen: React.FC = () => {
 
     const onMapLongPress = (feature: GeoJSON.Feature) => {
         const coords = (feature.geometry as GeoJSON.Point | undefined)?.coordinates as LngLat | undefined;
+        mapNative.log(`map held, mode ${mode}`);
+        // One pin that moves with each hold; saved only with Save. It used to save a place
+        // every time, so holding a phone on a moving boat filled the map with spots.
         if (mode === 'browse' && coords) {
-            quickSave(coords);
+            haptics.toggle();
+            setSelection({ kind: 'point', pos: coords });
         }
     };
 
@@ -793,7 +798,13 @@ const MapScreen: React.FC = () => {
                 `Your position is only known to about ${formatDistance(fix.accuracy, units)}. Wait a moment for a precise one.`,
             );
         } else if (fix) {
-            quickSave(fix.pos);
+            // Pressed again on the same spot: show the one just saved instead of piling up copies.
+            const same = marks.find(m => Date.now() - m.createdAt < 60_000 && distance([m.lon, m.lat], fix.pos) < 15);
+            if (same) {
+                setSelection({ kind: 'mark', mark: same });
+            } else {
+                quickSave(fix.pos);
+            }
         } else {
             setError(located ? 'Still waiting for a GPS fix.' : 'Allow location access to save where you are.');
         }
@@ -966,6 +977,35 @@ const MapScreen: React.FC = () => {
         }
     }, [baseKey]);
 
+    useEffect(() => {
+        if (error) {
+            mapNative.log(`message shown: ${error}`);
+        }
+    }, [error]);
+    useEffect(() => {
+        mapNative.log(`map mode ${mode}, panel ${selection?.kind ?? (surveyOpen ? 'survey' : 'main')}`);
+    }, [mode, selection?.kind, surveyOpen]);
+
+    // Back leaves what's open on the map first, so no mode can get stuck and hide the main buttons.
+    useFocusEffect(
+        useCallback(() => {
+            const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+                if (mode !== 'browse') {
+                    setDraft([]);
+                    setMode('browse');
+                    return true;
+                }
+                if (selection) {
+                    setShownTrack(null);
+                    setSelection(null);
+                    return true;
+                }
+                return false;
+            });
+            return () => sub.remove();
+        }, [mode, selection]),
+    );
+
     const shareReport = async () => {
         try {
             await Share.share({ message: (await mapNative.readLog()).slice(-60_000), title: 'Map problem report' });
@@ -1133,7 +1173,7 @@ const MapScreen: React.FC = () => {
                 { icon: 'Navigate', label: 'Go', onPress: () => startNav({ kind: 'mark', mark: goMark }), tint: colors.accent },
                 mark
                     ? { icon: 'Edit', label: 'Edit', onPress: () => setMarkEditor({ pos, mark }) }
-                    : { icon: 'Pin', label: 'Save', onPress: () => setMarkEditor({ pos }) },
+                    : { icon: 'Pin', label: 'Save', onPress: () => quickSave(pos) },
                 { icon: 'Share', label: 'Share', onPress: () => share(title, pos) },
                 ...(mark ? [{ icon: 'Trash' as const, label: 'Delete', onPress: () => setDeleting(mark) }] : []),
             ];
@@ -1227,8 +1267,15 @@ const MapScreen: React.FC = () => {
                     onPress={onMapPress}
                     onLongPress={onMapLongPress}
                     onRegionDidChange={onRegionDidChange}
-                    onDidFinishLoadingStyle={() => setStyleReady(true)}
-                    onDidFinishLoadingMap={() => setMapReady(true)}
+                    onDidFinishLoadingStyle={() => {
+                        mapNative.log('map style loaded');
+                        setStyleReady(true);
+                    }}
+                    onDidFailLoadingMap={() => mapNative.log('MAP FAILED TO LOAD')}
+                    onDidFinishLoadingMap={() => {
+                        mapNative.log('map loaded');
+                        setMapReady(true);
+                    }}
                     regionDidChangeDebounceTime={300}>
                     <Camera
                         defaultSettings={{

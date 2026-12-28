@@ -73,6 +73,18 @@ public final class GoogleLocation {
         }
     }
 
+    /** One brand-new position, not a remembered one; answers later, on the main thread. */
+    public void fresh(Receiver answer) {
+        try {
+            LocationServices.getFusedLocationProviderClient(context)
+                .getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                .addOnSuccessListener(l -> { if (l != null) answer.onLocation(l); })
+                .addOnFailureListener(e -> MapLog.add(context, "google fresh position failed: " + e));
+        } catch (Throwable e) {
+            MapLog.add(context, "google fresh position unavailable: " + e);
+        }
+    }
+
     /** The last position Google knows, if any; answers later, on the main thread. */
     public void last(Receiver answer) {
         try {

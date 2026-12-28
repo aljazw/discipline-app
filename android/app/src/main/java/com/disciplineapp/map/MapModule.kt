@@ -1,5 +1,14 @@
 package com.disciplineapp.map
 
+import android.Manifest
+import android.app.ActivityManager
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.Build
+import android.os.PowerManager
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.disciplineapp.BuildConfig
 import android.app.Activity
 import android.content.Intent
 import android.location.Location
@@ -67,8 +76,34 @@ class MapModule(private val ctx: ReactApplicationContext) :
     fun log(message: String) = MapLog.add(ctx, message)
 
     @ReactMethod
-    fun readLog(promise: Promise) = background(promise) {
-        "Android ${android.os.Build.VERSION.RELEASE}, ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n" + MapLog.read(ctx)
+    fun readLog(promise: Promise) = background(promise) { phoneState() + "\n" + MapLog.read(ctx) }
+
+    /** What the phone allows right now, and why Android last closed the app; heads the problem report. */
+    private fun phoneState(): String {
+        val lines = mutableListOf(
+            "App ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}, ${Build.MANUFACTURER} ${Build.MODEL}",
+        )
+        fun line(name: String, value: () -> Any?) = lines.add("$name: ${runCatching(value).getOrElse { "unknown ($it)" }}")
+        fun allowed(permission: String) =
+            if (ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED) "allowed" else "NOT allowed"
+        val power = ctx.getSystemService(PowerManager::class.java)
+        line("Precise location") { allowed(Manifest.permission.ACCESS_FINE_LOCATION) }
+        line("Location switch") {
+            val lm = ctx.getSystemService(LocationManager::class.java)
+            "gps ${if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) "on" else "OFF"}, sources ${lm.allProviders}"
+        }
+        line("Notifications") { if (NotificationManagerCompat.from(ctx).areNotificationsEnabled()) "allowed" else "NOT allowed" }
+        line("Battery saver") { if (power.isPowerSaveMode) "ON" else "off" }
+        line("Battery limits for this app") { if (power.isIgnoringBatteryOptimizations(ctx.packageName)) "none" else "on" }
+        line("Internet") { if (MapOnline.isOnline()) "on" else "off" }
+        line("Recording") { TrackService.state(ctx).optString("status") }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            line("Last closed by Android") {
+                ctx.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 5)
+                    .joinToString("; ") { "${java.util.Date(it.timestamp)} reason ${it.reason} ${it.description ?: ""}" }
+            }
+        }
+        return lines.joinToString("\n")
     }
 
     @ReactMethod

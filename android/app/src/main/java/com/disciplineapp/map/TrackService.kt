@@ -139,6 +139,8 @@ class TrackService : Service(), LocationListener {
     }
 
     private var lastGpsFix = 0L
+    private var positions = 0
+    private var loggedAt = -60_001L
     private val google by lazy { GoogleLocation(this) { onLocationChanged(it) } }
 
     private fun stopListening() {
@@ -157,6 +159,13 @@ class TrackService : Service(), LocationListener {
             return
         }
         val changed = synchronized(lock) { recording?.let { add(this, it, location) } ?: false }
+        positions++
+        if (now - loggedAt > 60_000) {
+            loggedAt = now
+            val points = synchronized(lock) { recording?.pointCount }
+            MapLog.add(this, "recording: $positions positions so far, ${points ?: "no track,"} points kept, " +
+                "latest from ${location.provider}, accurate to ${location.accuracy.toInt()} m")
+        }
         if (changed) persist(this)
         if (SurveySession.onFix(this, location)) showNotifications()
     }

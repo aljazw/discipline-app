@@ -5,6 +5,7 @@ import { shapes, spacing } from '../../theme';
 import { MarkKind } from '../../types/types';
 import Icon, { IconName } from '../Icon';
 import { ThemedText } from '../ThemedText';
+import { mapNative } from '../../utils/mapNative';
 import { haptics } from '../../utils/haptics';
 
 export const MARK_STYLE: Record<MarkKind, { icon: IconName; color: string; label: string }> = {
@@ -31,6 +32,7 @@ export const MapButton: React.FC<{
         <Pressable
             onPress={() => {
                 haptics.tap();
+                mapNative.log(`pressed: ${label}`);
                 onPress();
             }}
             accessibilityRole="button"
@@ -143,6 +145,7 @@ export const PanelAction: React.FC<{
         <Pressable
             onPress={() => {
                 haptics.tap();
+                mapNative.log(`pressed: ${label}`);
                 onPress();
             }}
             accessibilityRole="button"

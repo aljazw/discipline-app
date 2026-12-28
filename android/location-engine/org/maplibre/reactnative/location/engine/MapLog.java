@@ -44,6 +44,14 @@ public final class MapLog {
         });
     }
 
+    /** The app is crashing: written at once, since nothing runs after this. */
+    public static void crash(Context context, Throwable error) {
+        try (FileWriter out = new FileWriter(file(context), true)) {
+            out.write(new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(new Date())
+                + "  APP CRASHED: " + Log.getStackTraceString(error) + "\n");
+        } catch (Throwable ignored) { }
+    }
+
     public static String read(Context context) {
         try {
             File file = file(context);

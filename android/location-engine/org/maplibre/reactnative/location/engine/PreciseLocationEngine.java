@@ -56,6 +56,8 @@ public final class PreciseLocationEngine implements LocationEngine {
     private static final long GIVE_UP_MS = 30_000;
     /** Without a single position for this long, pressing locate asks again from scratch. */
     private static final long RESTART_MS = 120_000;
+    /** ...and already after this long when not one satellite is heard. */
+    private static final long DEAD_MS = 10_000;
 
     private static PreciseLocationEngine instance;
 
@@ -248,9 +250,17 @@ public final class PreciseLocationEngine implements LocationEngine {
             visible = true; // the button was just pressed
             Location[] googleLast = {null};
             google.last(l -> googleLast[0] = l);
-            // Starting over helps a request that went dead, but pressing again and again must not
-            // keep throwing away a satellite search that is still under way.
-            if (SystemClock.elapsedRealtime() - Math.max(askedAt, lastAt) > RESTART_MS) stopAll();
+            // A clean call every time. Only a satellite search that is under way is left alone:
+            // restarting it on every press could keep it from ever finishing.
+            long silent = SystemClock.elapsedRealtime() - Math.max(askedAt, lastAt);
+            MapLog.add(context, "locate pressed, no position for " + silent / 1000 + " s; " + status());
+            if (silent > RESTART_MS || (satellites == 0 && silent > DEAD_MS)) {
+                stopAll();
+            } else if (googleOn) {
+                google.stop();
+                googleOn = false;
+            }
+            google.fresh(l -> onFix(l, FixPicker.GOOGLE));
             picker = new FixPicker(); // the first position to come is shown, whatever came before
             callbacks.add(once);
             update();
