@@ -125,7 +125,7 @@ const ScheduleScreen: React.FC = () => {
         if (success) {
             haptics.success();
             setDialog(null);
-            navigation.navigate('BottomTabs', { screen: 'Block' });
+            navigation.navigate('BottomTabs', { screen: 'Block' }, { pop: true });
         } else {
             setDialog('error');
         }

@@ -20,7 +20,8 @@ import org.maplibre.android.offline.OfflineManager;
 public final class MapOnline {
     private static final long CACHE_BYTES = 500L * 1024 * 1024;
     private static boolean set;
-    private static volatile boolean online;
+    /** On until known, so "no internet" never flashes while the map opens. */
+    private static volatile boolean online = true;
 
     private MapOnline() { }
 

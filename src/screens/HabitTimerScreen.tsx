@@ -40,7 +40,7 @@ const HabitTimerScreen: React.FC = () => {
     const [finished, setFinished] = useState(false);
 
     const leave = useCallback(() => {
-        navigation.navigate('BottomTabs', { screen: 'Habits', params: { view: 'today' } });
+        navigation.navigate('BottomTabs', { screen: 'Habits', params: { view: 'today' } }, { pop: true });
     }, [navigation]);
 
     // Load the habit and the running timer; start one if this habit has none.

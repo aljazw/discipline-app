@@ -493,7 +493,7 @@ class TrackService : Service(), LocationListener {
                 // GPS drift while standing still isn't distance travelled.
                 val stillDrift = speed in 0.0..MOVING_SPEED && moved < (if (loc.hasAccuracy()) loc.accuracy.toDouble() else 10.0)
                 if (!stillDrift) rec.distance += moved
-                if (speed > MOVING_SPEED || (speed < 0 && moved > MIN_STEP)) rec.movingMs += gap.coerceAtMost(MAX_GAP_MS)
+                if (speed > MOVING_SPEED || (speed < 0 && moved > MIN_STEP)) rec.movingMs += gap.coerceIn(0, MAX_GAP_MS)
             }
             if (speed > rec.maxSpeed) rec.maxSpeed = speed
             rec.lastLat = loc.latitude

@@ -120,8 +120,10 @@ const MapLibraryScreen: React.FC = () => {
     );
 
     const units = prefs.units;
-    const show = (kind: 'mark' | 'route' | 'track', id: string) => navigation.navigate('Map', { show: { kind, id } });
-    const go = (kind: 'mark' | 'route', id: string) => navigation.navigate('Map', { navigate: { kind, id } });
+    // pop: back to the map that's already open. Without it a second map opens on top of the first.
+    const show = (kind: 'mark' | 'route' | 'track', id: string) =>
+        navigation.navigate('Map', { show: { kind, id } }, { pop: true });
+    const go = (kind: 'mark' | 'route', id: string) => navigation.navigate('Map', { navigate: { kind, id } }, { pop: true });
 
     // ---- import / export ----------------------------------------------------------
 
@@ -295,7 +297,7 @@ const MapLibraryScreen: React.FC = () => {
                       prefs.base === fileBaseId(f) ? ' · in use' : ''
                   }`,
                   onPress: () => {
-                      setMapPrefs({ ...prefs, base: fileBaseId(f) }).then(() => navigation.navigate('Map'));
+                      setMapPrefs({ ...prefs, base: fileBaseId(f) }).then(() => navigation.navigate('Map', undefined, { pop: true }));
                   },
                   onLongPress: () =>
                       ask('Delete this map?', `${f.name} (${formatBytes(f.size)}) will be deleted from this phone.`, () =>

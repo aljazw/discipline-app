@@ -112,11 +112,13 @@ const TodoEditorScreen: React.FC = () => {
         if (!todo || problem) {
             return;
         }
+        // A step typed but not yet added with the keyboard's Done counts too.
+        const allSteps = stepDraft.trim() ? [...steps, newStep(stepDraft)] : steps;
         write({
             ...todo,
             big: undefined,
             title: trimmed,
-            steps: size === 'big' && mode === 'steps' ? steps : steps.filter(s => s.doneAt),
+            steps: size === 'big' && mode === 'steps' ? allSteps : steps.filter(s => s.doneAt),
             ...(size === 'big' ? { big: { days, ...(mode === 'time' ? { minutes } : {}) } } : {}),
         });
     };

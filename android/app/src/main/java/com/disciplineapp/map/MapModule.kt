@@ -362,13 +362,18 @@ class MapModule(private val ctx: ReactApplicationContext) :
     @ReactMethod
     fun moveCamera(to: ReadableMap, promise: Promise) {
         val activity = currentActivity ?: return promise.resolve(false)
-        activity.runOnUiThread {
+        val root = activity.window.decorView
+        // Coming back from another screen, the map is put on screen again a moment later: try for up to 1.5 s.
+        fun attempt(left: Int) {
             try {
-                promise.resolve(MapMover.move(activity.window.decorView, to))
+                if (MapMover.move(root, to)) promise.resolve(true)
+                else if (left > 0) root.postDelayed({ attempt(left - 1) }, 50)
+                else promise.resolve(false)
             } catch (e: Exception) {
                 promise.reject("move", e.message ?: e.javaClass.simpleName, e)
             }
         }
+        activity.runOnUiThread { attempt(30) }
     }
 
     /** Keeps the screen on while the map is open, if the user wants it. */

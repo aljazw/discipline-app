@@ -24,7 +24,7 @@ import { MapButton, MarkPin, NumberPin } from '../components/map/mapUi';
 import { SurveyPanel, surveySummary } from '../components/map/SurveyPanel';
 import { useSurvey } from '../hooks/useSurvey';
 import { useAppForeground } from '../hooks/useAppForeground';
-import { isSurveyActive } from '../utils/survey';
+import { isSurveyActive, surveyNative } from '../utils/survey';
 import { useTheme } from '../context/ThemeContext';
 import { gutter, spacing } from '../theme';
 import {
@@ -107,6 +107,9 @@ const whenText = (at: number) => {
     const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString()} ${time}`;
 };
+const LOCATION_OFF = 'Location is turned off on this phone. Turn it on, then try again.';
+/** The phone's own Location switch; taken as on when it can't be read. */
+const locationOn = () => surveyNative.gpsEnabled().catch(() => true);
 const NO_POSITION =
     'Your phone has not given a position. Check that Location is turned on in the phone’s settings.';
 /** How often the position dot is redrawn; the library's default is every frame the screen can show. */
@@ -205,7 +208,7 @@ const MapScreen: React.FC = () => {
     const [importing, setImporting] = useState<ImportProgress | null>(null);
     const [markEditor, setMarkEditor] = useState<{ pos: LngLat; mark?: MapMark } | null>(null);
     const [deleting, setDeleting] = useState<MapMark | null>(null);
-    const [naming, setNaming] = useState<{ kind: 'route' | 'track'; id?: string; name: string } | null>(null);
+    const [naming, setNaming] = useState<{ kind: 'route' | 'track'; id?: string; name: string; distance?: number } | null>(null);
     const [addingOnline, setAddingOnline] = useState<{ name: string; url: string } | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [panelHeight, setPanelHeight] = useState(180);
@@ -255,8 +258,6 @@ const MapScreen: React.FC = () => {
     }, []);
 
     useEffect(() => {
-        getMapPrefs().then(setPrefsState);
-        loadFiles();
         mapNative
             .serverUrl()
             .then(setServerUrl)
@@ -267,7 +268,7 @@ const MapScreen: React.FC = () => {
         requestLocation()
             .then(setLocated)
             .catch(() => setLocated(false));
-    }, [loadFiles]);
+    }, []);
 
     // Location may have been allowed in the phone's settings meanwhile.
     useAppForeground(() => {
@@ -278,8 +279,22 @@ const MapScreen: React.FC = () => {
 
     useFocusEffect(
         useCallback(() => {
-            loadPlaces();
+            loadPlaces()
+                .then(({ marks: m, routes: r }) =>
+                    // Deleted under Saved meanwhile: its panel goes too.
+                    setSelection(s =>
+                        (s?.kind === 'mark' && !m.some(x => x.id === s.mark.id)) ||
+                        (s?.kind === 'route' && !r.some(x => x.id === s.route.id))
+                            ? null
+                            : s,
+                    ),
+                )
+                .catch(e => logger.warn('Could not load places', e));
             loadFiles();
+            // Another map may have been chosen under Saved.
+            getMapPrefs()
+                .then(setPrefsState)
+                .catch(e => logger.warn('Could not load map prefs', e));
         }, [loadPlaces, loadFiles]),
     );
 
@@ -400,9 +415,10 @@ const MapScreen: React.FC = () => {
             }
             cameraRef.current = { center, zoom: p.zoomLevel };
             saveCamera.current = setTimeout(() => {
-                if (prefsRef.current) {
-                    setMapPrefs({ ...prefsRef.current, camera: cameraRef.current }).catch(() => undefined);
-                }
+                // Only the camera: a map chosen under Saved meanwhile must not be undone.
+                getMapPrefs()
+                    .then(stored => setMapPrefs({ ...stored, camera: cameraRef.current }))
+                    .catch(() => undefined);
             }, 1500);
         },
         [],
@@ -474,6 +490,10 @@ const MapScreen: React.FC = () => {
             return;
         }
         setLocated(true);
+        if (!(await locationOn())) {
+            setError(LOCATION_OFF);
+            return;
+        }
         if (fix && Date.now() - (fix.at ?? 0) <= GPS_STALE_MS) {
             moveTo(fix.pos);
             return;
@@ -640,9 +660,27 @@ const MapScreen: React.FC = () => {
 
     // ---- recording ------------------------------------------------------------------
 
+    const starting = useRef(false);
     const startRecording = async () => {
+        // A double tap would start it twice and show an error for a recording that is fine.
+        if (starting.current) {
+            return;
+        }
+        starting.current = true;
+        try {
+            await beginRecording();
+        } finally {
+            starting.current = false;
+        }
+    };
+
+    const beginRecording = async () => {
         if (!(await requestLocation())) {
             setError('Allow location access to record a track.');
+            return;
+        }
+        if (!(await locationOn())) {
+            setError(LOCATION_OFF);
             return;
         }
         setLocated(true);
@@ -661,9 +699,13 @@ const MapScreen: React.FC = () => {
     };
 
     const pauseResume = async () => {
-        recording.setState(
-            recording.state.status === 'paused' ? await mapNative.resumeTrack() : await mapNative.pauseTrack(),
-        );
+        try {
+            recording.setState(
+                recording.state.status === 'paused' ? await mapNative.resumeTrack() : await mapNative.pauseTrack(),
+            );
+        } catch (e: any) {
+            setError(e?.message ?? 'Could not pause or resume the recording.');
+        }
     };
 
     const stopRecording = async () => {
@@ -673,7 +715,7 @@ const MapScreen: React.FC = () => {
             recording.refresh();
             if (saved) {
                 haptics.success();
-                setNaming({ kind: 'track', id: saved.id, name: saved.name });
+                setNaming({ kind: 'track', id: saved.id, name: saved.name, distance: saved.distance });
             } else {
                 setError('No GPS points were recorded, so there was nothing to save.');
             }
@@ -729,22 +771,34 @@ const MapScreen: React.FC = () => {
         }
     };
 
-    const onRoutePress = (e: { features: GeoJSON.Feature[] }) => {
+    type LinePress = { features: GeoJSON.Feature[]; coordinates?: { latitude: number; longitude: number } };
+
+    /** Drawing or adding a mark: a tap on a line or a pin goes on the map exactly where it was. */
+    const drawnThrough = (e: LinePress) => {
+        if (mode === 'browse') {
+            return false;
+        }
+        const c = e.coordinates;
+        if (c && Number.isFinite(c.latitude) && Number.isFinite(c.longitude)) {
+            onMapPress({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [c.longitude, c.latitude] } });
+        }
+        return true;
+    };
+
+    const onRoutePress = (e: LinePress) => {
+        if (drawnThrough(e)) {
+            return;
+        }
         const id = e.features[0]?.properties?.id;
         const r = routes.find(x => x.id === id);
-        if (r && mode === 'browse') {
+        if (r) {
             featurePressAt.current = Date.now();
             setSelection({ kind: 'route', route: r });
         }
     };
 
-    const onMarkPress = (e: { features: GeoJSON.Feature[]; coordinates?: { latitude: number; longitude: number } }) => {
-        if (mode !== 'browse') {
-            // Adding a mark or drawing: the tap goes on the map exactly where it was, even next to a mark.
-            const c = e.coordinates;
-            if (c && Number.isFinite(c.latitude) && Number.isFinite(c.longitude)) {
-                onMapPress({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [c.longitude, c.latitude] } });
-            }
+    const onMarkPress = (e: LinePress) => {
+        if (drawnThrough(e)) {
             return;
         }
         const id = e.features[0]?.properties?.id;
@@ -757,10 +811,13 @@ const MapScreen: React.FC = () => {
         setSelection({ kind: 'mark', mark: m });
     };
 
-    const onTrackPress = (e: { features: GeoJSON.Feature[] }) => {
+    const onTrackPress = (e: LinePress) => {
+        if (drawnThrough(e)) {
+            return;
+        }
         const id = e.features[0]?.properties?.id;
         const t = tracks.find(x => x.id === id) ?? null;
-        if (t && mode === 'browse') {
+        if (t) {
             featurePressAt.current = Date.now();
             setSelection({ kind: 'track', track: t });
         }
@@ -863,7 +920,9 @@ const MapScreen: React.FC = () => {
                 await loadPlaces();
                 setSelection({ kind: 'route', route: r });
             } else {
+                // The drawn points stay, to try again.
                 setError('Could not save the route.');
+                return;
             }
             setMode('browse');
             setDraft([]);
@@ -899,8 +958,10 @@ const MapScreen: React.FC = () => {
             const file = await mapNative.importMap();
             if (file) {
                 await loadFiles();
-                if (prefs) {
-                    savePrefs({ ...prefs, base: fileBaseId(file) });
+                // Copying takes minutes: the latest settings, not those from when it began.
+                const latest = prefsRef.current;
+                if (latest) {
+                    savePrefs({ ...latest, base: fileBaseId(file) });
                 }
                 if (file.bounds) {
                     mapNative.moveCamera({ bounds: file.bounds, padding: [40, 40, 40, 40], duration: 800 });
@@ -1270,6 +1331,8 @@ const MapScreen: React.FC = () => {
                     onDidFinishLoadingStyle={() => {
                         mapNative.log('map style loaded');
                         setStyleReady(true);
+                        // Can be moved from here on; with a slow connection the tiles may take minutes.
+                        setMapReady(true);
                     }}
                     onDidFailLoadingMap={() => mapNative.log('MAP FAILED TO LOAD')}
                     onDidFinishLoadingMap={() => {
@@ -1515,7 +1578,7 @@ const MapScreen: React.FC = () => {
                 title={naming?.kind === 'track' ? 'Track saved' : 'Name the route'}
                 message={
                     naming?.kind === 'track'
-                        ? `${formatDistance(recording.state.distance || 0, units)} recorded. Give it a name, or keep this one.`
+                        ? `${formatDistance(naming.distance ?? 0, units)} recorded. Give it a name, or keep this one.`
                         : undefined
                 }
                 actions={confirmActions(() => setNaming(null), 'Save', saveName)}>

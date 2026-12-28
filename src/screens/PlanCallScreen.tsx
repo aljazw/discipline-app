@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
-import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
+import { RouteProp, StackActions, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DayPlan, Habit, RootStackNavigation, RootStackParamList, Todo } from '../types/types';
 import Button from '../components/Button';
@@ -41,7 +41,7 @@ const PlanCallScreen: React.FC = () => {
         (toToday = false) => {
             dismissCall();
             if (toToday || !navigation.canGoBack()) {
-                navigation.navigate('BottomTabs', { screen: 'Habits', params: { view: 'today' } });
+                navigation.navigate('BottomTabs', { screen: 'Habits', params: { view: 'today' } }, { pop: true });
             } else {
                 navigation.goBack();
             }
@@ -107,11 +107,12 @@ const PlanCallScreen: React.FC = () => {
         await startHabit(habit.id, target.date, minutesNow(new Date()));
         dismissCall();
         if (habit.link === 'workout') {
-            navigation.navigate('BottomTabs', { screen: 'Workout' });
+            navigation.navigate('BottomTabs', { screen: 'Workout' }, { pop: true });
         } else if (habit.link === 'timer') {
-            navigation.navigate('HabitTimer', { habitId: habit.id, date: target.date });
+            // Replaces the call: it is decided, and Back must not lead to it again.
+            navigation.dispatch(StackActions.replace('HabitTimer', { habitId: habit.id, date: target.date }));
         } else if (habit.link === 'apnea') {
-            navigation.navigate('Apnea');
+            navigation.dispatch(StackActions.replace('Apnea'));
         } else {
             leave(true);
         }

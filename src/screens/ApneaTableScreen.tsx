@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
+import { StackActions, RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { CustomTable, RootStackNavigation, RootStackParamList, TableParams, TableRound } from '../types/types';
 import BackButton from '../components/BackButton';
 import TextField from '../components/TextField';
@@ -343,7 +343,10 @@ const ApneaTableScreen: React.FC = () => {
                         variant="ghost"
                         compact
                         onPress={() =>
-                            navigation.navigate('ApneaTable', { kind: 'custom', name: `My ${info.title}`, rounds })
+                            // A new screen: navigate() would stay on this one, which keeps its example rounds.
+                            navigation.dispatch(
+                                StackActions.push('ApneaTable', { kind: 'custom', name: `My ${info.title}`, rounds }),
+                            )
                         }
                         style={styles.addRound}
                     />
